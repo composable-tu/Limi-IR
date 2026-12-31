@@ -66,6 +66,7 @@ WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "${WORK_DIR}"' EXIT
 
 mkdir -p "${OUT_DIR}"
+OUT_DIR="$(cd "${OUT_DIR}" && pwd)"
 
 # 1. Compile Java JNI bridge classes targeting Java 11 bytecode
 JAVA_CLASSES_DIR="${WORK_DIR}/java-classes"
