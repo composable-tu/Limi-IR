@@ -77,10 +77,11 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
+      - name: Install cargo-binstall
+        uses: taiki-e/install-action@cargo-binstall
+
       - name: Install cargo-ndk
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-ndk
+        run: cargo binstall --no-confirm cargo-ndk
 
       - name: Build Android JNI libraries (16 KB ELF aligned)
         env:

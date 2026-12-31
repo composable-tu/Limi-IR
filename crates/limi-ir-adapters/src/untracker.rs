@@ -704,15 +704,11 @@ fn parse_action_statements(body: &str) -> Option<Vec<IrAction>> {
         if s.is_empty() || s == "return url" {
             continue;
         }
-        let expr = if let Some(e) = s.strip_prefix("return ") {
-            e.trim()
-        } else if let Some(e) = s.strip_prefix("url = ") {
-            e.trim()
-        } else if let Some(e) = s.strip_prefix("url=") {
-            e.trim()
-        } else {
-            return None;
-        };
+        let expr = s
+            .strip_prefix("return ")
+            .or_else(|| s.strip_prefix("url = "))
+            .or_else(|| s.strip_prefix("url="))?
+            .trim();
         actions.extend(parse_single_action_expr(expr)?);
     }
 
