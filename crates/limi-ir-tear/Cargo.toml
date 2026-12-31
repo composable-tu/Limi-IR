@@ -1,0 +1,22 @@
+[package]
+name = "limi-ir-tear"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Native Rust Anomaly Tear property-based tests (tear-pbt) and stateful model-based test host (tear-host) for Limi-IR."
+
+[[bin]]
+name = "limi-ir-tear"
+path = "src/main.rs"
+
+[dependencies]
+limi-ir-adapters = { path = "../limi-ir-adapters" }
+limi-ir-core = { path = "../limi-ir-core" }
+serde.workspace = true
+serde_json.workspace = true
+tear-host.workspace = true
+
+[dev-dependencies]
+tear-pbt.workspace = true

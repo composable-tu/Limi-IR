@@ -47,7 +47,7 @@ jobs:
         run: cc -std=c99 -Wall -Wextra -Werror -fsyntax-only -x c include/limi_ir.h
 
       - name: Build release artifacts
-        run: cargo build --release -p limi-ir-ffi -p limi-ir-jni -p limi-ir-cli
+        run: cargo build --release -p limi-ir-ffi -p limi-ir-jni -p limi-ir-cli -p limi-ir-tear
 
       - name: Verify Java JNI bindings & host smoke test
         run: |
@@ -55,6 +55,14 @@ jobs:
             --version 0.0.0-ci \
             --linux-x86-64 target/release/liblimi_ir_jni.so \
             --smoke-test
+
+      - name: Run Anomaly Tear Rust stateful model tests
+        run: |
+          mkdir -p "${HOME}/.local/bin"
+          curl -sSL https://github.com/anomalyco/tear/releases/download/v0.4.0/tear-0.4.0-x86_64-unknown-linux-gnu.tar.gz \
+            | tar -xz --strip-components=1 -C "${HOME}/.local/bin" tear-0.4.0-x86_64-unknown-linux-gnu/tear
+          "${HOME}/.local/bin/tear" --version
+          "${HOME}/.local/bin/tear" test --host target/release/limi-ir-tear --seeds 1..10
 
   android-targets:
     name: Android Target Cross-Check

@@ -11,6 +11,7 @@
 | `crates/limi-ir-ffi` | Panic-safe C99 ABI（`cdylib` / `staticlib`），短链网络请求通过回调交由宿主平台处理 |
 | `crates/limi-ir-jni` | 纯 Rust Android / JVM JNI 动态库（`liblimi_ir_jni.so` / `.dylib`），免 CMake 直接接入 Kotlin |
 | `crates/limi-ir-cli` | 命令行与压测工具（`clean` / `compile` / `groups` / `bench`） |
+| `crates/limi-ir-tear` | Rust 原生 Anomaly Tear 属性测试（`tear-pbt`）与并发状态机模型（`tear-host`） |
 | `bindings/android` | Android / JVM Java 桥接类（`personal.limi.ir.LimiIrNativeBridge` / `LimiIrNativeNetworkCallback`）与消费者 R8 规则 |
 | `include/limi_ir.h` | 配套 C99 头文件（适配 HarmonyOS N-API / 仓颉 FFI 与桌面端 cinterop） |
 
@@ -54,6 +55,7 @@ cargo build --release -p limi-ir-ffi --target aarch64-unknown-linux-ohos
 ```bash
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
+cargo build --release -p limi-ir-tear && tear test --host target/release/limi-ir-tear --seeds 1..20
 cargo build --release -p limi-ir-jni
 bash scripts/package_maven.sh --version 0.1.0 \
   --darwin-aarch64 target/release/liblimi_ir_jni.dylib \
