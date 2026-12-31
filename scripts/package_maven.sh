@@ -168,8 +168,14 @@ write_pom \
 write_pom \
   "${HOST_ARTIFACT}" \
   "jar" \
-  "Host JVM native libraries (macOS & Linux) for running Limi-IR JNI tests without Android NDK." \
+  "Host JVM native libraries (macOS and Linux) for running Limi-IR JNI tests without Android NDK." \
   "${HOST_POM}"
+
+# Validate generated POM XML files
+if command -v python3 >/dev/null 2>&1; then
+  python3 -c "import sys, xml.etree.ElementTree as ET; [ET.parse(p) for p in sys.argv[1:]]" \
+    "${ANDROID_POM}" "${HOST_POM}"
+fi
 
 # 5. Optional end-to-end JVM JNI smoke test
 if [[ "${RUN_SMOKE_TEST}" -eq 1 ]]; then
