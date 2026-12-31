@@ -14,7 +14,7 @@ env:
 
 jobs:
   test:
-    name: Format, Clippy, Test & Release Build
+    name: Format, Clippy, Test, JNI Smoke & Release Build
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -24,6 +24,12 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -42,6 +48,13 @@ jobs:
 
       - name: Build release artifacts
         run: cargo build --release -p limi-ir-ffi -p limi-ir-jni -p limi-ir-cli
+
+      - name: Verify Java JNI bindings & host smoke test
+        run: |
+          bash scripts/package_maven.sh \
+            --version 0.0.0-ci \
+            --linux-x86-64 target/release/liblimi_ir_jni.so \
+            --smoke-test
 
   android-targets:
     name: Android Target Cross-Check

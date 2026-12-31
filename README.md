@@ -1,6 +1,6 @@
 # Limi-IR
 
-面向 **Limi-Android** 与 **Limi-HarmonyOS** 的跨平台 Rust 声明式 URL 清理中间表示（IR v1）与高性能运行时，可作为 Git 子模块或 C99 动态/静态库（`.so` / `.a`）接入。
+面向 **Limi-Android** 与 **Limi-HarmonyOS** 的跨平台 Rust 声明式 URL 清理中间表示（IR v1）与高性能运行时：Android 通过 **GitHub Packages（Maven）** 直接接入预编译 `.aar` / 主机测试 `.jar`，HarmonyOS / Rust 工程通过 **Cargo Git Tag** 或 **C99 FFI** 直接依赖。
 
 ## 模块结构
 
@@ -11,27 +11,53 @@
 | `crates/limi-ir-ffi` | Panic-safe C99 ABI（`cdylib` / `staticlib`），短链网络请求通过回调交由宿主平台处理 |
 | `crates/limi-ir-jni` | 纯 Rust Android / JVM JNI 动态库（`liblimi_ir_jni.so` / `.dylib`），免 CMake 直接接入 Kotlin |
 | `crates/limi-ir-cli` | 命令行与压测工具（`clean` / `compile` / `groups` / `bench`） |
-| `include/limi_ir.h` | 配套 C99 头文件（适配 Android JNI / KMP cinterop 与 HarmonyOS N-API / 仓颉 FFI） |
+| `bindings/android` | Android / JVM Java 桥接类（`personal.limi.ir.LimiIrNativeBridge` / `LimiIrNativeNetworkCallback`）与消费者 R8 规则 |
+| `include/limi_ir.h` | 配套 C99 头文件（适配 HarmonyOS N-API / 仓颉 FFI 与桌面端 cinterop） |
 
-## 接入与构建
+## Android / JVM 接入（GitHub Packages Maven）
+
+```kotlin
+// settings.gradle.kts
+maven {
+  url = uri("https://maven.pkg.github.com/limi-app/Limi-IR")
+  credentials {
+    username = providers.gradleProperty("gpr.user").orNull ?: System.getenv("GITHUB_ACTOR")
+    password = providers.gradleProperty("gpr.key").orNull ?: System.getenv("GITHUB_TOKEN")
+  }
+}
+
+// build.gradle.kts
+implementation("personal.limi:limi-ir-android:0.1.0")
+testImplementation("personal.limi:limi-ir-host:0.1.0")
+```
+
+公开 JNI 契约由 `limi-ir-android` 内置提供：
+- `personal.limi.ir.LimiIrNativeBridge`（静态加载 `limi_ir_jni` 并提供引擎管理、增量编译、同步/带回调清理、规则组查询、Bundle 导出与无状态编译/链接方法）
+- `personal.limi.ir.LimiIrNativeNetworkCallback`（`fetchRedirectLocation(String)` / `fetchBodyText(String)` 回调接口）
+
+## HarmonyOS / Rust 接入
+
+```toml
+# Cargo.toml（直接按 Git Tag 依赖，不经公域 crates.io）
+[dependencies]
+limi-ir-core = { git = "https://github.com/limi-app/Limi-IR.git", tag = "v0.1.0" }
+limi-ir-adapters = { git = "https://github.com/limi-app/Limi-IR.git", tag = "v0.1.0" }
+```
 
 ```bash
-# 作为子模块引入
-git submodule add https://github.com/limi-app/Limi-IR.git native/limi-ir
-
-# Android（cargo-ndk）
-cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../androidApp/src/main/jniLibs \
-  build --release -p limi-ir-jni
-
-# HarmonyOS NEXT（需在 .cargo/config.toml 配置 OHOS NDK clang 链接器）
+# C99 静态/动态库交叉编译（HarmonyOS NEXT，需在 .cargo/config.toml 配置 OHOS NDK clang 链接器）
 cargo build --release -p limi-ir-ffi --target aarch64-unknown-linux-ohos
 ```
 
-## 测试
+## 测试与本地打包
 
 ```bash
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
+cargo build --release -p limi-ir-jni
+bash scripts/package_maven.sh --version 0.1.0 \
+  --darwin-aarch64 target/release/liblimi_ir_jni.dylib \
+  --smoke-test --install-local
 ```
 
 ## 致谢
