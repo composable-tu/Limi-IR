@@ -9,6 +9,7 @@
 | `crates/limi-ir-core` | 声明式 IR v1 模型、跨源去重链接器（`LimiIrLinker`）、倒排索引与分组运行时（`LimiIrRuntime`） |
 | `crates/limi-ir-adapters` | 六大规则源端侧编译器（内置 UTM、Firefox、Brave、ClearURLs、Untracker 零 JS 转译）与增量缓存引擎 |
 | `crates/limi-ir-ffi` | Panic-safe C99 ABI（`cdylib` / `staticlib`），短链网络请求通过回调交由宿主平台处理 |
+| `crates/limi-ir-jni` | 纯 Rust Android / JVM JNI 动态库（`liblimi_ir_jni.so` / `.dylib`），免 CMake 直接接入 Kotlin |
 | `crates/limi-ir-cli` | 命令行与压测工具（`clean` / `compile` / `groups` / `bench`） |
 | `include/limi_ir.h` | 配套 C99 头文件（适配 Android JNI / KMP cinterop 与 HarmonyOS N-API / 仓颉 FFI） |
 
@@ -20,7 +21,7 @@ git submodule add https://github.com/limi-app/Limi-IR.git native/limi-ir
 
 # Android（cargo-ndk）
 cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../androidApp/src/main/jniLibs \
-  build --release -p limi-ir-ffi
+  build --release -p limi-ir-jni
 
 # HarmonyOS NEXT（需在 .cargo/config.toml 配置 OHOS NDK clang 链接器）
 cargo build --release -p limi-ir-ffi --target aarch64-unknown-linux-ohos
