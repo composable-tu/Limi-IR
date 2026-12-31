@@ -5,6 +5,7 @@ members = [
     "crates/limi-ir-adapters",
     "crates/limi-ir-ffi",
     "crates/limi-ir-jni",
+    "crates/limi-ir-ohos",
     "crates/limi-ir-cli",
     "crates/limi-ir-tear",
 ]

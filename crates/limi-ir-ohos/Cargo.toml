@@ -1,0 +1,16 @@
+[package]
+name = "limi-ir-ohos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "limi_ir_ohos"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+limi-ir-core = { path = "../limi-ir-core" }
+limi-ir-adapters = { path = "../limi-ir-adapters" }
+serde_json.workspace = true

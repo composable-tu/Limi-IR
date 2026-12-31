@@ -302,6 +302,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "limi-ir-ohos"
+version = "0.1.0"
+dependencies = [
+ "limi-ir-adapters",
+ "limi-ir-core",
+ "serde_json",
+]
+
+[[package]]
 name = "limi-ir-tear"
 version = "0.1.0"
 dependencies = [
