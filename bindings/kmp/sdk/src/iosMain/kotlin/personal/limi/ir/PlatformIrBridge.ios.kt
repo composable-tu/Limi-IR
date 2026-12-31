@@ -2,6 +2,7 @@
 
 package personal.limi.ir
 
+import cnames.structs.LimiIrEngineHandle
 import kotlin.experimental.ExperimentalNativeApi
 import kotlin.native.ref.createCleaner
 import kotlinx.cinterop.ByteVar
@@ -18,7 +19,6 @@ import kotlinx.coroutines.IO
 import kotlinx.coroutines.runBlocking
 import personal.limi.ir.cinterop.LIMI_IR_ERR_STALE_REVISION
 import personal.limi.ir.cinterop.LIMI_IR_OK
-import personal.limi.ir.cinterop.LimiIrEngineHandle
 import personal.limi.ir.cinterop.limi_ir_compile_source
 import personal.limi.ir.cinterop.limi_ir_engine_clean_url_sync
 import personal.limi.ir.cinterop.limi_ir_engine_clean_url_with_network
