@@ -42,10 +42,7 @@ pub fn has_url_scheme(url_str: &str) -> bool {
         .split(['/', '?', '#'])
         .next()
         .unwrap_or_default();
-    if !port_part.is_empty() && port_part.bytes().all(|b| b.is_ascii_digit()) {
-        return false;
-    }
-    true
+    port_part.is_empty() || !port_part.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Prepends `http://` when `url_str` has no explicit URL scheme.
