@@ -2,13 +2,13 @@ name: Publish Maven Packages & Release
 
 on:
   push:
-    tags:
-      - "v*"
+    branches: ["main"]
   workflow_dispatch:
     inputs:
       version:
-        description: "Maven artifact version (e.g. 0.1.0)"
-        required: true
+        description: "Optional Maven version override (defaults to <cargo-version>-<7-char-hash>)"
+        required: false
+        default: ""
         type: string
 
 permissions:
@@ -19,8 +19,51 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  gate:
+    name: Resolve Publish Trigger & Hash Version
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      startsWith(github.event.head_commit.message, '[publish]')
+    outputs:
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Resolve hash tag and Maven version
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          CARGO_VER="$(sed -nE 's/^version = "([^"]+)"/\1/p' Cargo.toml | head -n 1)"
+          if [[ -z "${CARGO_VER}" ]]; then
+            CARGO_VER="0.1.0"
+          fi
+
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${INPUT_VERSION}" ]]; then
+            VERSION="${INPUT_VERSION#v}"
+          else
+            VERSION="${CARGO_VER}-${SHORT_SHA}"
+          fi
+
+          if [[ ! "${VERSION}" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "Error: invalid version '${VERSION}'" >&2
+            exit 1
+          fi
+
+          TAG="sha-${SHORT_SHA}"
+          echo "short_sha=${SHORT_SHA}" >> "${GITHUB_OUTPUT}"
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved publish target: tag=${TAG}, version=${VERSION}"
+
   build-android-and-linux:
     name: Build Android ABIs & Linux Host JNI
+    needs: [gate]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -65,6 +108,7 @@ jobs:
 
   build-macos-host:
     name: Build macOS Host JNI (arm64 & x86_64)
+    needs: [gate]
     runs-on: macos-15
     steps:
       - name: Checkout repository
@@ -95,7 +139,7 @@ jobs:
 
   publish:
     name: Package, Verify & Publish to GitHub Packages
-    needs: [build-android-and-linux, build-macos-host]
+    needs: [gate, build-android-and-linux, build-macos-host]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -112,22 +156,12 @@ jobs:
         with:
           path: downloaded-binaries
 
-      - name: Resolve version
-        id: meta
-        run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            RAW_VER="${{ inputs.version }}"
-          else
-            RAW_VER="${{ github.ref_name }}"
-          fi
-          CLEAN_VER="${RAW_VER#v}"
-          echo "version=${CLEAN_VER}" >> "${GITHUB_OUTPUT}"
-          echo "Resolved release version: ${CLEAN_VER}"
-
       - name: Package Maven AAR/JAR & run JVM JNI smoke test
+        env:
+          VER: ${{ needs.gate.outputs.version }}
         run: |
           bash scripts/package_maven.sh \
-            --version "${{ steps.meta.outputs.version }}" \
+            --version "${VER}" \
             --out-dir dist/maven \
             --android-arm64 downloaded-binaries/binaries-android-linux/android-jni/arm64-v8a/liblimi_ir_jni.so \
             --android-armv7 downloaded-binaries/binaries-android-linux/android-jni/armeabi-v7a/liblimi_ir_jni.so \
@@ -156,8 +190,8 @@ jobs:
         env:
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VER: ${{ needs.gate.outputs.version }}
         run: |
-          VER="${{ steps.meta.outputs.version }}"
           mvn --batch-mode deploy:deploy-file \
             -DrepositoryId=github \
             -Durl="https://maven.pkg.github.com/${{ github.repository }}" \
@@ -169,8 +203,8 @@ jobs:
         env:
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VER: ${{ needs.gate.outputs.version }}
         run: |
-          VER="${{ steps.meta.outputs.version }}"
           mvn --batch-mode deploy:deploy-file \
             -DrepositoryId=github \
             -Durl="https://maven.pkg.github.com/${{ github.repository }}" \
@@ -178,20 +212,29 @@ jobs:
             -DpomFile="dist/maven/limi-ir-host-${VER}.pom" \
             -Dpackaging=jar
 
-      - name: Attach artifacts & C99 SDK to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Create hash tag & GitHub Release with C99 SDK
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.gate.outputs.tag }}
+          VER: ${{ needs.gate.outputs.version }}
         run: |
-          VER="${{ steps.meta.outputs.version }}"
           mkdir -p "dist/limi-ir-c99-sdk-${VER}"
           for f in include/limi_ir.h README.md LICENSE; do
             [[ -f "${f}" ]] && cp "${f}" "dist/limi-ir-c99-sdk-${VER}/"
           done
           tar -czf "dist/limi-ir-c99-sdk-${VER}.tar.gz" -C dist "limi-ir-c99-sdk-${VER}"
-          gh release create "${{ github.ref_name }}" \
-            --title "Limi-IR ${{ github.ref_name }}" \
-            --generate-notes \
-            "dist/maven/limi-ir-android-${VER}.aar" \
-            "dist/maven/limi-ir-host-${VER}.jar" \
-            "dist/limi-ir-c99-sdk-${VER}.tar.gz"
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" --clobber \
+              "dist/maven/limi-ir-android-${VER}.aar" \
+              "dist/maven/limi-ir-host-${VER}.jar" \
+              "dist/limi-ir-c99-sdk-${VER}.tar.gz"
+          else
+            gh release create "${TAG}" \
+              --target "${GITHUB_SHA}" \
+              --title "Limi-IR ${VER} (${TAG})" \
+              --generate-notes \
+              "dist/maven/limi-ir-android-${VER}.aar" \
+              "dist/maven/limi-ir-host-${VER}.jar" \
+              "dist/limi-ir-c99-sdk-${VER}.tar.gz"
+          fi

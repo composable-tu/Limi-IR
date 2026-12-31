@@ -27,9 +27,9 @@ maven {
   }
 }
 
-// build.gradle.kts
-implementation("personal.limi:limi-ir-android:0.1.0")
-testImplementation("personal.limi:limi-ir-host:0.1.0")
+// build.gradle.kts（版本号格式：<Cargo版本>-<7位commit hash>，如 0.1.0-6536ebe）
+implementation("personal.limi:limi-ir-android:0.1.0-<short-hash>")
+testImplementation("personal.limi:limi-ir-host:0.1.0-<short-hash>")
 ```
 
 公开 JNI 契约由 `limi-ir-android` 内置提供：
@@ -39,11 +39,15 @@ testImplementation("personal.limi:limi-ir-host:0.1.0")
 ## HarmonyOS / Rust 接入
 
 ```toml
-# Cargo.toml（直接按 Git Tag 依赖，不经公域 crates.io）
+# Cargo.toml（直接按自动生成的 sha-<7位hash> Tag 或 rev 依赖，不经公域 crates.io）
 [dependencies]
-limi-ir-core = { git = "https://github.com/limi-app/Limi-IR.git", tag = "v0.1.0" }
-limi-ir-adapters = { git = "https://github.com/limi-app/Limi-IR.git", tag = "v0.1.0" }
+limi-ir-core = { git = "https://github.com/limi-app/Limi-IR.git", tag = "sha-<short-hash>" }
+limi-ir-adapters = { git = "https://github.com/limi-app/Limi-IR.git", tag = "sha-<short-hash>" }
 ```
+
+## 发版方式
+
+向 `main` 分支提交（或 Squash Merge PR 标题）以 `[publish]` 开头时，GitHub Actions 会自动编译 Android 3 ABI + Linux/macOS 宿主库，发布 Maven 制品 `0.1.0-<7位hash>` 至 GitHub Packages，并自动创建 `sha-<7位hash>` Tag 与 GitHub Release（亦可在 Actions 页通过 `workflow_dispatch` 手动触发）。
 
 ```bash
 # C99 静态/动态库交叉编译（HarmonyOS NEXT，需在 .cargo/config.toml 配置 OHOS NDK clang 链接器）
