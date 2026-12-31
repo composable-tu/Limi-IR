@@ -16,9 +16,14 @@ use crate::{
 ///
 /// Supports either raw Firefox Remote Settings JSON (`firefox_json`) or pre-extracted
 /// `firefox_strip_list` / `firefox_allow_list` (matching Limi-Android's DataStore layout).
+///
+/// Supply a monotonically increasing `revision` (> 0) from async callers so out-of-order stale
+/// snapshots cannot overwrite newer rules. Leave `revision = 0` to bypass revision gating.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IrSourceInputs {
+    #[serde(default)]
+    pub revision: u64,
     #[serde(default)]
     pub firefox_json: String,
     #[serde(default)]
@@ -39,12 +44,27 @@ pub struct IrSourceInputs {
     pub untracker_raw: String,
 }
 
+impl IrSourceInputs {
+    fn payload_eq(&self, other: &Self) -> bool {
+        self.firefox_json == other.firefox_json
+            && self.firefox_strip_list == other.firefox_strip_list
+            && self.firefox_allow_list == other.firefox_allow_list
+            && self.firefox_last_modified == other.firefox_last_modified
+            && self.brave_clean_urls_raw == other.brave_clean_urls_raw
+            && self.brave_debounce_raw == other.brave_debounce_raw
+            && self.brave_query_filter_raw == other.brave_query_filter_raw
+            && self.clear_urls_raw == other.clear_urls_raw
+            && self.untracker_raw == other.untracker_raw
+    }
+}
+
 struct CachedSourceModule {
     raw_key: String,
     module: IrModule,
 }
 
 struct EngineState {
+    last_revision: u64,
     last_inputs: Option<IrSourceInputs>,
     firefox_cache: Option<CachedSourceModule>,
     brave_clean_cache: Option<CachedSourceModule>,
@@ -53,6 +73,22 @@ struct EngineState {
     clearurls_cache: Option<CachedSourceModule>,
     untracker_cache: Option<CachedSourceModule>,
     runtime: Arc<LimiIrRuntime>,
+}
+
+/// Compiles a single upstream source payload into a declarative `IrModule` without mutating any
+/// running engine instance (used for sync validation, group preview, and testing).
+pub fn compile_single_source(source_id: &str, raw: &str) -> Option<IrModule> {
+    match source_id {
+        "utm" => Some(utm_module()),
+        "utm_enhanced" => Some(utm_enhanced_module()),
+        "firefox" => Some(compile_firefox_json(raw)),
+        "brave_clean_urls" => Some(compile_brave_clean_urls_json(raw, "")),
+        "brave_debounce" => Some(compile_brave_debounce_json(raw, "")),
+        "brave_query_filter" => Some(compile_brave_query_filter_json(raw, "")),
+        "clear_urls" => Some(compile_clearurls_json(raw, "")),
+        "untracker" => Some(compile_untracker_kotlin(raw, "")),
+        _ => None,
+    }
 }
 
 /// Thread-safe on-device Limi IR compilation, incremental caching, and execution façade.
@@ -73,8 +109,14 @@ impl Default for LimiIrEngine {
 impl LimiIrEngine {
     pub fn new() -> Self {
         let builtin_bundle = LimiIrLinker::link(vec![utm_module(), utm_enhanced_module()]);
+        Self::from_bundle(builtin_bundle)
+    }
+
+    /// Creates an engine directly backed by a pre-built or deserialized declarative `IrBundle`.
+    pub fn from_bundle(bundle: IrBundle) -> Self {
         Self {
             state: RwLock::new(EngineState {
+                last_revision: 0,
                 last_inputs: None,
                 firefox_cache: None,
                 brave_clean_cache: None,
@@ -82,20 +124,31 @@ impl LimiIrEngine {
                 brave_filter_cache: None,
                 clearurls_cache: None,
                 untracker_cache: None,
-                runtime: Arc::new(LimiIrRuntime::new(builtin_bundle)),
+                runtime: Arc::new(LimiIrRuntime::new(bundle)),
             }),
         }
     }
 
     /// Incrementally recompiles any modified rule sources, re-links the `IrBundle`,
     /// and atomically swaps the indexed `LimiIrRuntime`.
-    pub fn update_sources(&self, inputs: IrSourceInputs) {
+    ///
+    /// Returns `false` if `inputs.revision > 0` and is strictly older than the latest applied
+    /// revision (leaving the newer runtime untouched). Returns `true` otherwise.
+    pub fn update_sources(&self, inputs: IrSourceInputs) -> bool {
         let mut guard = self
             .state
             .write()
             .unwrap_or_else(|poison| poison.into_inner());
-        if guard.last_inputs.as_ref() == Some(&inputs) {
-            return;
+        if inputs.revision > 0 && inputs.revision < guard.last_revision {
+            return false;
+        }
+        if let Some(prev) = guard.last_inputs.as_ref() {
+            if prev.payload_eq(&inputs) {
+                if inputs.revision > guard.last_revision {
+                    guard.last_revision = inputs.revision;
+                }
+                return true;
+            }
         }
 
         let mut modules = vec![utm_module(), utm_enhanced_module()];
@@ -161,7 +214,11 @@ impl LimiIrEngine {
 
         let bundle = LimiIrLinker::link(modules);
         guard.runtime = Arc::new(LimiIrRuntime::new(bundle));
+        if inputs.revision > guard.last_revision {
+            guard.last_revision = inputs.revision;
+        }
         guard.last_inputs = Some(inputs);
+        true
     }
 
     /// Returns a lock-free `Arc<LimiIrRuntime>` snapshot for concurrent URL cleaning.
@@ -239,4 +296,56 @@ fn decode_cached(
         module: module.clone(),
     });
     module
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_revision_does_not_overwrite_newer_rules() {
+        let engine = LimiIrEngine::new();
+        let newer = IrSourceInputs {
+            revision: 5,
+            firefox_strip_list: vec!["fbclid".to_string()],
+            ..Default::default()
+        };
+        assert!(engine.update_sources(newer));
+
+        let stale = IrSourceInputs {
+            revision: 3,
+            firefox_strip_list: vec!["old_param".to_string()],
+            ..Default::default()
+        };
+        assert!(!engine.update_sources(stale));
+
+        let cleaned = engine.clean_url_sync(
+            "https://example.com/?fbclid=1&old_param=2",
+            IrSource::Firefox.mask(),
+            &RuleOverrides::default(),
+            IrConflictPolicy::PerSourceExact,
+            false,
+        );
+        assert_eq!(cleaned.cleaned_url, "https://example.com/?old_param=2");
+    }
+
+    #[test]
+    fn hostless_untracker_network_rule_is_rejected() {
+        let hostile = r#"
+        Rule(
+            id = "hostless-net",
+            name = "Hostless Network",
+            script = """
+                if ($.matches(url, null, '/go')) {
+                    return $.fetch(url, { redirect: 'manual' }).headers.get('location') || url;
+                }
+                return url;
+            """
+        )
+        "#;
+        let module = compile_untracker_kotlin(hostile, "test");
+        assert!(module.rules.is_empty());
+        assert_eq!(module.groups.len(), 1);
+        assert!(!module.groups[0].supported);
+    }
 }

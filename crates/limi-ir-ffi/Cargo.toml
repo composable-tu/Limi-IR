@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = false
 description = "C99 ABI shared/static library exposing Limi-IR for Android (JNI/KMP) and HarmonyOS (N-API/Cangjie)."
 
 [lib]

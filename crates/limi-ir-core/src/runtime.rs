@@ -1,8 +1,9 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, OnceLock};
 
 use regex::Regex;
-use url::Url;
+use url::{Host, Url};
 
 use crate::model::{
     IrAction, IrAppliedRuleTrace, IrBundle, IrCleanResult, IrConflictPolicy, IrHostMatcher,
@@ -253,6 +254,7 @@ impl LimiIrRuntime {
                 cleaned_url: url_str.to_string(),
                 changed: false,
                 traces: Vec::new(),
+                callback_errors: Vec::new(),
             };
         }
 
@@ -263,6 +265,7 @@ impl LimiIrRuntime {
                 cleaned_url: url_str.to_string(),
                 changed: false,
                 traces: Vec::new(),
+                callback_errors: Vec::new(),
             };
         };
 
@@ -305,6 +308,7 @@ impl LimiIrRuntime {
                 cleaned_url: url_str.to_string(),
                 changed: false,
                 traces: traces.unwrap_or_default(),
+                callback_errors: Vec::new(),
             };
         }
 
@@ -319,6 +323,7 @@ impl LimiIrRuntime {
             cleaned_url,
             changed,
             traces: traces.unwrap_or_default(),
+            callback_errors: Vec::new(),
         }
     }
 
@@ -469,6 +474,9 @@ impl LimiIrRuntime {
         network_resolver: &dyn IrNetworkResolver,
         traces: &mut Option<Vec<IrAppliedRuleTrace>>,
     ) -> Option<Url> {
+        if !is_safe_public_network_url(url) {
+            return None;
+        }
         let host_lower = url_host_lower(url);
         let buckets = self.collect_candidate_buckets(&host_lower);
         let mut seen_group_ids: Option<HashSet<usize>> = None;
@@ -490,6 +498,9 @@ impl LimiIrRuntime {
 
                 let mut group_matched: Option<bool> = None;
                 for rule in &group.network_redirects {
+                    if !scope_has_concrete_host(&rule.rule.scope) {
+                        continue;
+                    }
                     let eff_mask = rule.effective_active_mask(active_mask, overrides);
                     if !is_effective(eff_mask, active_mask, exempt_mask, conflict_policy) {
                         continue;
@@ -2058,4 +2069,274 @@ fn compile_glob_regex(pattern: &str) -> Option<CompiledRegex> {
         }
     }
     CompiledRegex::compile_full_match(&pat, false)
+}
+
+/// Returns true only when `scope` restricts execution to a concrete host matcher (never `AnyUrl`,
+/// `AnyHost`, or trivial catch-all wildcards). Required for any network-backed redirect rule to
+/// prevent untrusted rules from probing arbitrary URLs via host HTTP callbacks.
+pub fn scope_has_concrete_host(scope: &IrUrlMatcher) -> bool {
+    match scope {
+        IrUrlMatcher::Structured { host, .. } => match host {
+            IrHostMatcher::AnyHost => false,
+            IrHostMatcher::Exact { host } => !host.trim().is_empty(),
+            IrHostMatcher::Suffix { suffix } => !suffix.trim().is_empty(),
+            IrHostMatcher::Glob { pattern } => {
+                let p = pattern.trim();
+                !p.is_empty() && p.chars().any(|c| c != '*' && c != '.')
+            }
+            IrHostMatcher::RegexHost { pattern } => {
+                let p = pattern.trim();
+                !p.is_empty() && !matches!(p, ".*" | ".+" | "^.*$" | "^.+$" | "^.*" | ".*$")
+            }
+        },
+        IrUrlMatcher::AnyUrl | IrUrlMatcher::FullRegex { .. } => false,
+    }
+}
+
+/// Validates that `url` targets a public HTTP(S) host before invoking any host network callback,
+/// rejecting loopback, private RFC1918, link-local, CGNAT, multicast, reserved IPs, and local
+/// intranet hostnames to prevent SSRF via untrusted rule payloads.
+pub fn is_safe_public_network_url(url: &Url) -> bool {
+    let scheme = url.scheme();
+    if scheme != "http" && scheme != "https" {
+        return false;
+    }
+    match url.host() {
+        Some(Host::Ipv4(ip)) => is_public_ipv4(ip),
+        Some(Host::Ipv6(ip)) => is_public_ipv6(ip),
+        Some(Host::Domain(domain)) => is_public_domain(domain),
+        None => false,
+    }
+}
+
+fn is_public_domain(domain: &str) -> bool {
+    let lower = domain.trim().trim_end_matches('.').to_ascii_lowercase();
+    if lower.is_empty() || !lower.contains('.') {
+        return false;
+    }
+    if lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".localdomain")
+        || lower.ends_with(".internal")
+        || lower.ends_with(".home.arpa")
+        || lower.ends_with(".lan")
+    {
+        return false;
+    }
+    if let Ok(ip) = lower.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(v4) => is_public_ipv4(v4),
+            IpAddr::V6(v6) => is_public_ipv6(v6),
+        };
+    }
+    true
+}
+
+fn is_public_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    if ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_documentation()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+    {
+        return false;
+    }
+    // 0.0.0.0/8 ("this network")
+    if a == 0 {
+        return false;
+    }
+    // 100.64.0.0/10 (RFC 6598 Shared Address Space / CGNAT)
+    if a == 100 && (b & 0b1100_0000) == 64 {
+        return false;
+    }
+    // 192.0.0.0/24 (IETF Protocol Assignments)
+    if a == 192 && b == 0 && c == 0 {
+        return false;
+    }
+    // 198.18.0.0/15 (Benchmarking)
+    if a == 198 && (b & 0xfe) == 18 {
+        return false;
+    }
+    // 240.0.0.0/4 (Reserved for future use)
+    if a >= 240 {
+        return false;
+    }
+    true
+}
+
+fn is_public_ipv6(ip: Ipv6Addr) -> bool {
+    if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
+        return false;
+    }
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_public_ipv4(v4);
+    }
+    let segs = ip.segments();
+    // Deprecated IPv4-compatible ::a.b.c.d
+    if segs[0..6] == [0; 6] {
+        return false;
+    }
+    // Unique local fc00::/7
+    if (segs[0] & 0xfe00) == 0xfc00 {
+        return false;
+    }
+    // Link-local fe80::/10
+    if (segs[0] & 0xffc0) == 0xfe80 {
+        return false;
+    }
+    // Deprecated site-local fec0::/10
+    if (segs[0] & 0xffc0) == 0xfec0 {
+        return false;
+    }
+    // Documentation 2001:db8::/32
+    if segs[0] == 0x2001 && segs[1] == 0x0db8 {
+        return false;
+    }
+    true
+}
+
+#[cfg(test)]
+mod ssrf_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingResolver {
+        calls: AtomicUsize,
+    }
+
+    impl IrNetworkResolver for CountingResolver {
+        fn fetch_redirect_location(&self, _url: &Url) -> Option<String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Some("https://example.com/final".to_string())
+        }
+
+        fn fetch_body_text(&self, _url: &Url) -> Option<String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            None
+        }
+    }
+
+    #[test]
+    fn public_network_url_rejects_internal_targets() {
+        let blocked = [
+            "http://127.0.0.1/short",
+            "http://10.0.0.1/short",
+            "http://172.16.0.1/short",
+            "http://192.168.1.1/short",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://100.64.0.1/short",
+            "http://0.0.0.0/short",
+            "http://[::1]/short",
+            "http://[fe80::1]/short",
+            "http://[fc00::1]/short",
+            "http://[::ffff:127.0.0.1]/short",
+            "http://localhost/short",
+            "https://api.localhost/short",
+            "http://printer.local/short",
+            "http://metadata.internal/short",
+            "http://intranet/short",
+            "ftp://b23.tv/abc",
+        ];
+        for raw in blocked {
+            let url = Url::parse(raw).expect("valid test url");
+            assert!(
+                !is_safe_public_network_url(&url),
+                "expected blocked internal URL: {raw}"
+            );
+        }
+
+        let allowed = [
+            "https://b23.tv/abc123",
+            "http://tb.cn/xyz",
+            "https://1.1.1.1/short",
+            "https://[2606:4700:4700::1111]/short",
+        ];
+        for raw in allowed {
+            let url = Url::parse(raw).expect("valid test url");
+            assert!(
+                is_safe_public_network_url(&url),
+                "expected allowed public URL: {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn network_redirect_blocks_hostless_rule_and_internal_ip() {
+        let bundle = IrBundle {
+            rules: vec![
+                IrRule {
+                    id: "hostless_net".to_string(),
+                    scope: IrUrlMatcher::Structured {
+                        schemes: vec![],
+                        host: IrHostMatcher::AnyHost,
+                        path_query_glob: None,
+                        path_regex: None,
+                        query_regex: None,
+                        fragment_regex: None,
+                    },
+                    excludes: vec![],
+                    action: IrAction::UnwrapRedirect {
+                        extractor: IrRedirectExtractor::NetworkLocation,
+                        allowed_schemes: ["http".to_string(), "https".to_string()]
+                            .into_iter()
+                            .collect(),
+                        preserve_outer_query: false,
+                    },
+                    source_mask: IrSource::Untracker.mask(),
+                    provenances: vec![],
+                    priority: 100,
+                },
+                IrRule {
+                    id: "concrete_ip_net".to_string(),
+                    scope: IrUrlMatcher::Structured {
+                        schemes: vec![],
+                        host: IrHostMatcher::Exact {
+                            host: "127.0.0.1".to_string(),
+                        },
+                        path_query_glob: None,
+                        path_regex: None,
+                        query_regex: None,
+                        fragment_regex: None,
+                    },
+                    excludes: vec![],
+                    action: IrAction::UnwrapRedirect {
+                        extractor: IrRedirectExtractor::NetworkLocation,
+                        allowed_schemes: ["http".to_string(), "https".to_string()]
+                            .into_iter()
+                            .collect(),
+                        preserve_outer_query: false,
+                    },
+                    source_mask: IrSource::Untracker.mask(),
+                    provenances: vec![],
+                    priority: 100,
+                },
+            ],
+            ..Default::default()
+        };
+        let runtime = LimiIrRuntime::new(bundle);
+        let resolver = CountingResolver {
+            calls: AtomicUsize::new(0),
+        };
+        let _ = runtime.clean_url(
+            "https://b23.tv/abc",
+            IrSource::Untracker.mask(),
+            &RuleOverrides::default(),
+            IrConflictPolicy::PerSourceExact,
+            Some(&resolver),
+            false,
+        );
+        let _ = runtime.clean_url(
+            "http://127.0.0.1/secret",
+            IrSource::Untracker.mask(),
+            &RuleOverrides::default(),
+            IrConflictPolicy::PerSourceExact,
+            Some(&resolver),
+            false,
+        );
+        assert_eq!(resolver.calls.load(Ordering::SeqCst), 0);
+    }
 }

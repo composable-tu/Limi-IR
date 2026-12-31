@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = false
 description = "Pure-Rust JNI bridge exposing Limi-IR directly to Android ART and JVM host tests."
 
 [lib]

@@ -16,7 +16,7 @@ pub use brave::{
 };
 pub use builtin::{utm_enhanced_module, utm_module};
 pub use clearurls::{compile_clearurls_json, ClearUrlsCatalog, ClearUrlsProvider};
-pub use engine::{IrSourceInputs, LimiIrEngine};
+pub use engine::{compile_single_source, IrSourceInputs, LimiIrEngine};
 pub use firefox::{compile_firefox_json, compile_firefox_lists, FirefoxQueryStrippingData};
 pub use untracker::{compile_untracker_kotlin, parse_builtin_rule_list, UntrackerSourceRule};
 
