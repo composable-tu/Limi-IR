@@ -14,6 +14,8 @@ extern "C" {
 #define LIMI_IR_ERR_INVALID_UTF8 (-2)
 #define LIMI_IR_ERR_INVALID_JSON (-3)
 #define LIMI_IR_ERR_INTERNAL (-4)
+#define LIMI_IR_ERR_STALE_REVISION (-5)
+#define LIMI_IR_ERR_PAYLOAD_TOO_LARGE (-6)
 #define LIMI_IR_ERR_PANIC (-99)
 
 /* Conflict policies */

@@ -522,4 +522,6 @@ pub struct IrCleanResult {
     pub changed: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub traces: Vec<IrAppliedRuleTrace>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub callback_errors: Vec<String>,
 }

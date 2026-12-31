@@ -11,14 +11,21 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 
 use limi_ir_adapters::{IrSourceInputs, LimiIrEngine};
-use limi_ir_core::{IrConflictPolicy, IrNetworkResolver, RuleOverrides, Url, LIMI_IR_VERSION};
+use limi_ir_core::{
+    is_safe_public_network_url, IrConflictPolicy, IrNetworkResolver, RuleOverrides, Url,
+    LIMI_IR_VERSION,
+};
 
 pub const LIMI_IR_OK: c_int = 0;
 pub const LIMI_IR_ERR_NULL_PTR: c_int = -1;
 pub const LIMI_IR_ERR_INVALID_UTF8: c_int = -2;
 pub const LIMI_IR_ERR_INVALID_JSON: c_int = -3;
 pub const LIMI_IR_ERR_INTERNAL: c_int = -4;
+pub const LIMI_IR_ERR_STALE_REVISION: c_int = -5;
+pub const LIMI_IR_ERR_PAYLOAD_TOO_LARGE: c_int = -6;
 pub const LIMI_IR_ERR_PANIC: c_int = -99;
+
+const MAX_INPUTS_JSON_BYTES: usize = 16 * 1024 * 1024;
 
 pub const LIMI_IR_CONFLICT_PER_SOURCE_EXACT: u32 = 0;
 pub const LIMI_IR_CONFLICT_EXEMPTION_WINS: u32 = 1;
@@ -110,6 +117,9 @@ unsafe impl Sync for CNetworkResolver {}
 
 impl CNetworkResolver {
     fn invoke(&self, cb: LimiIrFetchCallback, url: &Url) -> Option<String> {
+        if !is_safe_public_network_url(url) {
+            return None;
+        }
         let func = cb?;
         let c_url = CString::new(url.as_str()).ok()?;
         let raw_out = unsafe { func(c_url.as_ptr(), self.user_data) };
@@ -209,11 +219,20 @@ pub unsafe extern "C" fn limi_ir_engine_update_sources(
             return Err(LIMI_IR_ERR_NULL_PTR);
         }
         let raw = read_c_str(inputs_json, "inputs_json")?;
+        if raw.len() > MAX_INPUTS_JSON_BYTES {
+            set_last_error(format!(
+                "inputs_json exceeds {MAX_INPUTS_JSON_BYTES} byte limit"
+            ));
+            return Err(LIMI_IR_ERR_PAYLOAD_TOO_LARGE);
+        }
         let inputs: IrSourceInputs = serde_json::from_str(raw).map_err(|e| {
             set_last_error(format!("invalid inputs_json: {e}"));
             LIMI_IR_ERR_INVALID_JSON
         })?;
-        (*handle).engine.update_sources(inputs);
+        if !(*handle).engine.update_sources(inputs) {
+            set_last_error("rejected stale source snapshot revision");
+            return Err(LIMI_IR_ERR_STALE_REVISION);
+        }
         Ok(())
     }));
 

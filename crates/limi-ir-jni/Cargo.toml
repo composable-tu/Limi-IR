@@ -1,0 +1,18 @@
+[package]
+name = "limi-ir-jni"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Pure-Rust JNI bridge exposing Limi-IR directly to Android ART and JVM host tests."
+
+[lib]
+name = "limi_ir_jni"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni.workspace = true
+limi-ir-adapters = { path = "../limi-ir-adapters" }
+limi-ir-core = { path = "../limi-ir-core" }
+serde_json.workspace = true

@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = false
 description = "Declarative Limi IR v1 schema, canonical deduplicating linker, and indexed URL-cleaning runtime."
 
 [dependencies]

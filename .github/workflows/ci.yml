@@ -1,0 +1,86 @@
+name: Rust CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Format, Clippy, Test, JNI Smoke & Release Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run tests
+        run: cargo test --workspace
+
+      - name: Validate C99 header
+        run: cc -std=c99 -Wall -Wextra -Werror -fsyntax-only -x c include/limi_ir.h
+
+      - name: Build release artifacts
+        run: cargo build --release -p limi-ir-ffi -p limi-ir-jni -p limi-ir-cli -p limi-ir-tear
+
+      - name: Verify Java JNI bindings & host smoke test
+        run: |
+          bash scripts/package_maven.sh \
+            --version 0.0.0-ci \
+            --linux-x86-64 target/release/liblimi_ir_jni.so \
+            --smoke-test
+
+      - name: Run Anomaly Tear Rust stateful model tests
+        run: |
+          mkdir -p "${HOME}/.local/bin"
+          curl -sSL https://github.com/anomalyco/tear/releases/download/v0.4.0/tear-0.4.0-x86_64-unknown-linux-gnu.tar.gz \
+            | tar -xz --strip-components=1 -C "${HOME}/.local/bin" tear-0.4.0-x86_64-unknown-linux-gnu/tear
+          "${HOME}/.local/bin/tear" --version
+          "${HOME}/.local/bin/tear" test --host target/release/limi-ir-tear --seeds 1..10
+
+  android-targets:
+    name: Android Target Cross-Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check Android ABIs
+        run: |
+          cargo check --target aarch64-linux-android -p limi-ir-ffi -p limi-ir-jni
+          cargo check --target armv7-linux-androideabi -p limi-ir-ffi -p limi-ir-jni
+          cargo check --target x86_64-linux-android -p limi-ir-ffi -p limi-ir-jni

@@ -8,9 +8,9 @@ use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use limi_ir_core::{
-    is_valid_regex, IrAction, IrCompileDiagnostic, IrHostMatcher, IrModule, IrParamMatcher,
-    IrParamTarget, IrRedirectExtractor, IrRule, IrRuleGroupInfo, IrRuleProvenance, IrSource,
-    IrUrlMatcher, LIMI_IR_VERSION,
+    is_valid_regex, scope_has_concrete_host, IrAction, IrCompileDiagnostic, IrHostMatcher,
+    IrModule, IrParamMatcher, IrParamTarget, IrRedirectExtractor, IrRule, IrRuleGroupInfo,
+    IrRuleProvenance, IrSource, IrUrlMatcher, LIMI_IR_VERSION,
 };
 use regex::Regex;
 
@@ -460,6 +460,19 @@ fn emit_rules_for_scopes(
     let mut out = Vec::new();
     for (scope_idx, scope) in scopes.iter().enumerate() {
         for (act_idx, action) in actions.iter().enumerate() {
+            let is_network_redirect = matches!(
+                action,
+                IrAction::UnwrapRedirect {
+                    extractor: IrRedirectExtractor::NetworkLocation
+                        | IrRedirectExtractor::NetworkBodyRegex { .. },
+                    ..
+                }
+            );
+            if is_network_redirect && !scope_has_concrete_host(scope) {
+                // Reject network redirects without a concrete host constraint to prevent
+                // untrusted rules from triggering host HTTP callbacks against arbitrary hosts.
+                return Vec::new();
+            }
             let priority = if matches!(action, IrAction::UnwrapRedirect { .. }) {
                 let p = REDIRECT_BASE_PRIORITY - *redirect_seq;
                 *redirect_seq += 1;

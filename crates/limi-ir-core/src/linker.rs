@@ -2,9 +2,17 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::model::{
     IrAction, IrBundle, IrCompileDiagnostic, IrHostMatcher, IrModule, IrModuleMeta, IrParamMatcher,
-    IrRule, IrRuleGroupInfo, IrRuleProvenance, IrSourceExemption, IrUrlMatcher, LIMI_IR_VERSION,
+    IrRedirectExtractor, IrRule, IrRuleGroupInfo, IrRuleProvenance, IrSourceExemption,
+    IrUrlMatcher, LIMI_IR_VERSION,
 };
 use crate::regex_engine::normalize_portable_regex;
+
+/// Upper bound on unique linked rules accepted into a single `IrBundle` to protect mobile hosts
+/// against hostile or corrupted rule payloads causing OOM.
+pub const MAX_RULES_PER_BUNDLE: usize = 100_000;
+
+/// Upper bound in bytes on any individual regex or glob pattern inside a rule.
+pub const MAX_PATTERN_LEN: usize = 16_384;
 
 /// Pure Mid-End linker merging per-source declarative `IrModule`s into a canonical,
 /// deduplicated `IrBundle`.
@@ -74,7 +82,20 @@ impl LimiIrLinker {
                 }
             }
 
+            let mut source_truncated = false;
             for rule in module.rules {
+                if rule_exceeds_pattern_limit(&rule, MAX_PATTERN_LEN) {
+                    diagnostics.push(IrCompileDiagnostic {
+                        source_id: module.source.id().to_string(),
+                        group_key: rule.provenances.first().and_then(|p| p.group_key.clone()),
+                        message: format!(
+                            "Skipped rule '{}' exceeding MAX_PATTERN_LEN ({MAX_PATTERN_LEN} bytes)",
+                            rule.id
+                        ),
+                    });
+                    continue;
+                }
+
                 let canonical_scope = canonicalize_url_matcher(rule.scope);
                 let mut canonical_excludes: Vec<IrUrlMatcher> = rule
                     .excludes
@@ -94,6 +115,20 @@ impl LimiIrLinker {
                 let acc = if let Some(&idx) = dedup_index.get(&dedup_key) {
                     &mut accumulators[idx]
                 } else {
+                    if accumulators.len() >= MAX_RULES_PER_BUNDLE {
+                        if !source_truncated {
+                            source_truncated = true;
+                            diagnostics.push(IrCompileDiagnostic {
+                                source_id: module.source.id().to_string(),
+                                group_key: None,
+                                message: format!(
+                                    "Bundle reached MAX_RULES_PER_BUNDLE ({MAX_RULES_PER_BUNDLE}); remaining new rules from '{}' were skipped",
+                                    module.source.id()
+                                ),
+                            });
+                        }
+                        continue;
+                    }
                     let idx = accumulators.len();
                     dedup_index.insert(dedup_key, idx);
                     accumulators.push(RuleAccumulator {
@@ -310,5 +345,100 @@ fn canonicalize_action(action: IrAction) -> IrAction {
             allowed_schemes,
             preserve_outer_query,
         },
+    }
+}
+
+fn rule_exceeds_pattern_limit(rule: &IrRule, max_len: usize) -> bool {
+    if url_matcher_exceeds_limit(&rule.scope, max_len) {
+        return true;
+    }
+    if rule
+        .excludes
+        .iter()
+        .any(|m| url_matcher_exceeds_limit(m, max_len))
+    {
+        return true;
+    }
+    action_exceeds_limit(&rule.action, max_len)
+}
+
+fn url_matcher_exceeds_limit(matcher: &IrUrlMatcher, max_len: usize) -> bool {
+    match matcher {
+        IrUrlMatcher::AnyUrl => false,
+        IrUrlMatcher::FullRegex { pattern, .. } => pattern.len() > max_len,
+        IrUrlMatcher::Structured {
+            host,
+            path_query_glob,
+            path_regex,
+            query_regex,
+            fragment_regex,
+            ..
+        } => {
+            let host_too_long = match host {
+                IrHostMatcher::AnyHost => false,
+                IrHostMatcher::Exact { host } => host.len() > max_len,
+                IrHostMatcher::Suffix { suffix } => suffix.len() > max_len,
+                IrHostMatcher::Glob { pattern } | IrHostMatcher::RegexHost { pattern } => {
+                    pattern.len() > max_len
+                }
+            };
+            host_too_long
+                || path_query_glob
+                    .as_deref()
+                    .is_some_and(|s| s.len() > max_len)
+                || path_regex.as_deref().is_some_and(|s| s.len() > max_len)
+                || query_regex.as_deref().is_some_and(|s| s.len() > max_len)
+                || fragment_regex.as_deref().is_some_and(|s| s.len() > max_len)
+        }
+    }
+}
+
+fn action_exceeds_limit(action: &IrAction, max_len: usize) -> bool {
+    match action {
+        IrAction::StripParam {
+            matcher,
+            value_pattern,
+            ..
+        } => {
+            let key_too_long = match matcher {
+                IrParamMatcher::Exact { name } => name.len() > max_len,
+                IrParamMatcher::Prefix { value } => value.len() > max_len,
+                IrParamMatcher::RegexParam { pattern, .. } => pattern.len() > max_len,
+            };
+            key_too_long || value_pattern.as_deref().is_some_and(|s| s.len() > max_len)
+        }
+        IrAction::RetainParams {
+            retain_exact_keys,
+            retain_key_regex,
+            ..
+        } => {
+            retain_exact_keys.iter().any(|k| k.len() > max_len)
+                || retain_key_regex
+                    .as_deref()
+                    .is_some_and(|s| s.len() > max_len)
+        }
+        IrAction::UnwrapRedirect { extractor, .. } => match extractor {
+            IrRedirectExtractor::QueryParam { param, .. } => param.len() > max_len,
+            IrRedirectExtractor::PathRegex {
+                pattern, template, ..
+            } => pattern.len() > max_len || template.as_deref().is_some_and(|s| s.len() > max_len),
+            IrRedirectExtractor::UrlRegexCapture { pattern, .. }
+            | IrRedirectExtractor::NetworkBodyRegex { pattern } => pattern.len() > max_len,
+            IrRedirectExtractor::NetworkLocation => false,
+        },
+        IrAction::RawRewrite {
+            pattern,
+            replacement,
+            ..
+        }
+        | IrAction::PathRewrite {
+            pattern,
+            replacement,
+            ..
+        } => pattern.len() > max_len || replacement.len() > max_len,
+        IrAction::HostRewrite {
+            new_host,
+            path_prefix,
+        } => new_host.len() > max_len || path_prefix.as_deref().is_some_and(|s| s.len() > max_len),
     }
 }
