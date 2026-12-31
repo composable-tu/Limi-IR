@@ -1,8 +1,8 @@
 # Limi-IR
 
-Limi 中间表示与运行时。
+Limi 跨平台声明式规则中间表示与 Rust 运行时，原生提供 **Kotlin Multiplatform SDK**（Android / JVM Desktop / iOS）与 **HarmonyOS N-API / Rust Crate**。
 
-## Android / JVM 接入（GitHub Packages Maven）
+## Kotlin Multiplatform 接入（Android / JVM Desktop / iOS）
 
 ```kotlin
 // settings.gradle.kts
@@ -15,13 +15,28 @@ maven {
 }
 
 // build.gradle.kts（版本号格式：<Cargo版本>-<7位commit hash>，如 0.1.0-6536ebe）
-implementation("personal.limi:limi-ir-android:0.1.0-<short-hash>")
-testImplementation("personal.limi:limi-ir-host:0.1.0-<short-hash>")
+kotlin {
+  sourceSets {
+    commonMain.dependencies {
+      implementation("personal.limi:limi-ir:0.1.0-<short-hash>")
+    }
+    // 仅 Android 主机单元测试（androidHostTest / testImplementation）需要额外引入桌面原生库
+    getByName("androidHostTest").dependencies {
+      implementation("personal.limi:limi-ir-host:0.1.0-<short-hash>")
+    }
+  }
+}
 ```
 
-公开 JNI 契约由 `limi-ir-android` 内置提供：
-- `personal.limi.ir.LimiIrNativeBridge`（静态加载 `limi_ir_jni` 并提供引擎管理、增量编译、同步/带回调清理、规则组查询、Bundle 导出与无状态编译/链接方法）
-- `personal.limi.ir.LimiIrNativeNetworkCallback`（`fetchRedirectLocation(String)` / `fetchBodyText(String)` 回调接口）
+多平台制品说明：
+- **Android**（`limi-ir-android`）：AAR，内置 16 KB 对齐 `arm64-v8a` / `armeabi-v7a` / `x86_64` `liblimi_ir_jni.so` 与 R8 消费者规则
+- **JVM Desktop**（`limi-ir-jvm`）：自动传递依赖 `limi-ir-host`，内置 macOS (`arm64` / `x86_64`)、Linux (`x86_64` / `aarch64`)、Windows (`x86_64`) 原生库并按需解压加载
+- **iOS**（`limi-ir-iosarm64` / `limi-ir-iossimulatorarm64` / `limi-ir-iosx64`）：通过 Kotlin/Native `cinterop` 直接静态链接 `liblimi_ir_ffi.a`
+
+公开 KMP API（`personal.limi.ir`）：
+- `LimiIrEngine`（增量编译缓存、单源编译、链接、规则组查询与 `RuleOverrides` 编解码）
+- `LimiIrRuntime` & `IrNetworkResolver`（同步与异步短链展开清理运行时）
+- `personal.limi.ir.model.*`（声明式 IR 模型：`IrSource`、`IrBundle`、`IrModule`、`IrCleanResult`、`RuleOverrides` 等）
 
 ## HarmonyOS / Rust 接入
 
@@ -32,16 +47,13 @@ limi-ir-core = { git = "https://github.com/limi-app/Limi-IR.git", tag = "sha-<sh
 limi-ir-adapters = { git = "https://github.com/limi-app/Limi-IR.git", tag = "sha-<short-hash>" }
 ```
 
-## 测试与本地打包
+## 测试与本地构建
 
 ```bash
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo build --release -p limi-ir-tear && tear test --host target/release/limi-ir-tear --seeds 1..20
-cargo build --release -p limi-ir-jni
-bash scripts/package_maven.sh --version 0.1.0 \
-  --darwin-aarch64 target/release/liblimi_ir_jni.dylib \
-  --smoke-test --install-local
+bash scripts/build_kmp_local.sh --version 0.1.0-local
 ```
 
 ## 致谢

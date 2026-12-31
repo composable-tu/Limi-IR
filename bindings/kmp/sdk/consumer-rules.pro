@@ -1,4 +1,4 @@
-# Consumer R8/ProGuard rules for Limi-IR JNI bridge
+# Consumer R8/ProGuard rules for Limi-IR KMP SDK (Android JNI bridge)
 -keep class personal.limi.ir.LimiIrNativeBridge {
     public static native <methods>;
 }

@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use limi_ir_adapters::LimiIrEngine;
-use limi_ir_core::{is_safe_public_network_url, IrConflictPolicy, IrNetworkResolver, RuleOverrides, Url};
+use limi_ir_core::{
+    is_safe_public_network_url, IrConflictPolicy, IrNetworkResolver, RuleOverrides, Url,
+};
 
 use crate::engine_registry::{
     self, MAX_BUNDLE_JSON_BYTES, MAX_INPUTS_JSON_BYTES, MAX_OVERRIDES_JSON_BYTES,
@@ -44,7 +46,9 @@ unsafe fn throw_err(env: napi_env, msg: &str) -> napi_value {
 
 unsafe fn create_js_string(env: napi_env, value: &str) -> napi_value {
     let mut out: napi_value = ptr::null_mut();
-    if napi_create_string_utf8(env, value.as_ptr() as *const c_char, value.len(), &mut out) == NAPI_OK {
+    if napi_create_string_utf8(env, value.as_ptr() as *const c_char, value.len(), &mut out)
+        == NAPI_OK
+    {
         out
     } else {
         js_undefined(env)
@@ -328,10 +332,7 @@ unsafe extern "C" fn fn_native_clean_url_sync(
     .unwrap_or_else(|_| throw_err(env, "panic in nativeCleanUrlSync"))
 }
 
-unsafe extern "C" fn fn_native_list_groups(
-    env: napi_env,
-    info: napi_callback_info,
-) -> napi_value {
+unsafe extern "C" fn fn_native_list_groups(env: napi_env, info: napi_callback_info) -> napi_value {
     catch_unwind(AssertUnwindSafe(|| {
         let (argv, argc) = match get_args::<2>(env, info) {
             Ok(v) => v,
@@ -409,10 +410,7 @@ unsafe extern "C" fn fn_native_compile_source(
     .unwrap_or_else(|_| throw_err(env, "panic in nativeCompileSource"))
 }
 
-unsafe extern "C" fn fn_native_link_modules(
-    env: napi_env,
-    info: napi_callback_info,
-) -> napi_value {
+unsafe extern "C" fn fn_native_link_modules(env: napi_env, info: napi_callback_info) -> napi_value {
     catch_unwind(AssertUnwindSafe(|| {
         let (argv, argc) = match get_args::<1>(env, info) {
             Ok(v) => v,
@@ -450,10 +448,7 @@ fn send_once(tx_slot: &SharedCallbackTx, value: Result<Option<String>, String>) 
     }
 }
 
-unsafe extern "C" fn on_promise_fulfilled(
-    env: napi_env,
-    info: napi_callback_info,
-) -> napi_value {
+unsafe extern "C" fn on_promise_fulfilled(env: napi_env, info: napi_callback_info) -> napi_value {
     let mut argc: usize = 1;
     let mut argv: [napi_value; 1] = [ptr::null_mut()];
     let mut data: *mut c_void = ptr::null_mut();
@@ -549,8 +544,12 @@ unsafe extern "C" fn invoke_async_string_callback(
     if napi_is_promise(env, ret_val, &mut is_promise) == NAPI_OK && is_promise {
         let mut then_fn: napi_value = ptr::null_mut();
         let then_name = b"then\0";
-        if napi_get_named_property(env, ret_val, then_name.as_ptr() as *const c_char, &mut then_fn)
-            != NAPI_OK
+        if napi_get_named_property(
+            env,
+            ret_val,
+            then_name.as_ptr() as *const c_char,
+            &mut then_fn,
+        ) != NAPI_OK
             || value_type(env, then_fn) != NAPI_FUNCTION
         {
             send_once(&req.tx, Err("callback Promise missing .then()".to_string()));
@@ -582,7 +581,10 @@ unsafe extern "C" fn invoke_async_string_callback(
         );
         if ok_res != NAPI_OK || ok_rej != NAPI_OK {
             let _ = Box::from_raw(ctx_ptr as *mut SharedCallbackTx);
-            send_once(&req.tx, Err("failed to create Promise handlers".to_string()));
+            send_once(
+                &req.tx,
+                Err("failed to create Promise handlers".to_string()),
+            );
             return;
         }
 
@@ -646,7 +648,12 @@ unsafe impl Send for OhosNetworkResolver {}
 unsafe impl Sync for OhosNetworkResolver {}
 
 impl OhosNetworkResolver {
-    fn invoke_tsfn(&self, tsfn: napi_threadsafe_function, method: &str, url: &Url) -> Option<String> {
+    fn invoke_tsfn(
+        &self,
+        tsfn: napi_threadsafe_function,
+        method: &str,
+        url: &Url,
+    ) -> Option<String> {
         if !is_safe_public_network_url(url) {
             return None;
         }
@@ -724,16 +731,16 @@ unsafe extern "C" fn execute_clean_work(_env: napi_env, data: *mut c_void) {
     }
     let work_data = &mut *(data as *mut CleanAsyncWork);
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-        let resolver_holder =
-            if work_data.redirect_tsfn.is_some() || work_data.body_tsfn.is_some() {
-                Some(OhosNetworkResolver {
-                    redirect_tsfn: work_data.redirect_tsfn,
-                    body_tsfn: work_data.body_tsfn,
-                    errors: Mutex::new(Vec::new()),
-                })
-            } else {
-                None
-            };
+        let resolver_holder = if work_data.redirect_tsfn.is_some() || work_data.body_tsfn.is_some()
+        {
+            Some(OhosNetworkResolver {
+                redirect_tsfn: work_data.redirect_tsfn,
+                body_tsfn: work_data.body_tsfn,
+                errors: Mutex::new(Vec::new()),
+            })
+        } else {
+            None
+        };
         let resolver_ref = resolver_holder
             .as_ref()
             .map(|r| r as &dyn IrNetworkResolver);
@@ -755,11 +762,7 @@ unsafe extern "C" fn execute_clean_work(_env: napi_env, data: *mut c_void) {
     work_data.outcome = outcome;
 }
 
-unsafe extern "C" fn complete_clean_work(
-    env: napi_env,
-    status: napi_status,
-    data: *mut c_void,
-) {
+unsafe extern "C" fn complete_clean_work(env: napi_env, status: napi_status, data: *mut c_void) {
     if data.is_null() {
         return;
     }
@@ -820,7 +823,9 @@ unsafe fn create_optional_tsfn(
         &mut tsfn,
     );
     if status != NAPI_OK || tsfn.is_null() {
-        return Err(format!("failed to create threadsafe function for {name} ({status})"));
+        return Err(format!(
+            "failed to create threadsafe function for {name} ({status})"
+        ));
     }
     Ok(Some(tsfn))
 }
@@ -835,14 +840,20 @@ unsafe extern "C" fn fn_native_clean_url_with_network(
             Err(e) => return throw_err(env, &e),
         };
         if argc < 6 {
-            return throw_type_err(env, "at least 6 arguments required for nativeCleanUrlWithNetwork");
+            return throw_type_err(
+                env,
+                "at least 6 arguments required for nativeCleanUrlWithNetwork",
+            );
         }
         let handle = match read_i64(env, argv[0], "handle") {
             Ok(v) => v,
             Err(e) => return throw_type_err(env, &e),
         };
         let Some(engine) = engine_registry::lookup_engine(handle) else {
-            return throw_type_err(env, &format!("invalid or destroyed LimiIrEngine handle: {handle}"));
+            return throw_type_err(
+                env,
+                &format!("invalid or destroyed LimiIrEngine handle: {handle}"),
+            );
         };
         let url = match read_required_string(env, argv[1], "url", MAX_URL_BYTES) {
             Ok(v) => v,

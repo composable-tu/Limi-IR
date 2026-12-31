@@ -10,10 +10,10 @@ use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 
-use limi_ir_adapters::{IrSourceInputs, LimiIrEngine};
+use limi_ir_adapters::{compile_single_source, IrSourceInputs, LimiIrEngine};
 use limi_ir_core::{
-    is_safe_public_network_url, IrConflictPolicy, IrNetworkResolver, RuleOverrides, Url,
-    LIMI_IR_VERSION,
+    is_safe_public_network_url, IrBundle, IrConflictPolicy, IrModule, IrNetworkResolver,
+    LimiIrLinker, RuleOverrides, Url, LIMI_IR_VERSION,
 };
 
 pub const LIMI_IR_OK: c_int = 0;
@@ -25,7 +25,12 @@ pub const LIMI_IR_ERR_STALE_REVISION: c_int = -5;
 pub const LIMI_IR_ERR_PAYLOAD_TOO_LARGE: c_int = -6;
 pub const LIMI_IR_ERR_PANIC: c_int = -99;
 
-const MAX_INPUTS_JSON_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_INPUTS_JSON_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_SINGLE_SOURCE_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_BUNDLE_JSON_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_OVERRIDES_JSON_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_URL_BYTES: usize = 64 * 1024;
+pub const MAX_SOURCE_ID_BYTES: usize = 256;
 
 pub const LIMI_IR_CONFLICT_PER_SOURCE_EXACT: u32 = 0;
 pub const LIMI_IR_CONFLICT_EXEMPTION_WINS: u32 = 1;
@@ -82,6 +87,39 @@ unsafe fn read_c_str<'a>(ptr: *const c_char, field: &str) -> Result<&'a str, c_i
     }
 }
 
+unsafe fn read_c_str_bounded<'a>(
+    ptr: *const c_char,
+    field: &str,
+    max_bytes: usize,
+) -> Result<&'a str, c_int> {
+    let raw = read_c_str(ptr, field)?;
+    if raw.len() > max_bytes {
+        set_last_error(format!("{field} exceeds {max_bytes} byte limit"));
+        return Err(LIMI_IR_ERR_PAYLOAD_TOO_LARGE);
+    }
+    Ok(raw)
+}
+
+fn validate_source_inputs_bounds(inputs: &IrSourceInputs) -> Result<(), c_int> {
+    let fields: [(&str, usize); 6] = [
+        ("firefoxJson", inputs.firefox_json.len()),
+        ("braveCleanUrlsRaw", inputs.brave_clean_urls_raw.len()),
+        ("braveDebounceRaw", inputs.brave_debounce_raw.len()),
+        ("braveQueryFilterRaw", inputs.brave_query_filter_raw.len()),
+        ("clearUrlsRaw", inputs.clear_urls_raw.len()),
+        ("untrackerRaw", inputs.untracker_raw.len()),
+    ];
+    for (name, len) in fields {
+        if len > MAX_SINGLE_SOURCE_BYTES {
+            set_last_error(format!(
+                "{name} exceeds single-source limit ({MAX_SINGLE_SOURCE_BYTES} bytes)"
+            ));
+            return Err(LIMI_IR_ERR_PAYLOAD_TOO_LARGE);
+        }
+    }
+    Ok(())
+}
+
 fn parse_conflict_policy(code: u32) -> IrConflictPolicy {
     match code {
         LIMI_IR_CONFLICT_EXEMPTION_WINS => IrConflictPolicy::ExemptionWins,
@@ -93,7 +131,7 @@ fn parse_overrides_optional(ptr: *const c_char) -> Result<RuleOverrides, c_int> 
     if ptr.is_null() {
         return Ok(RuleOverrides::default());
     }
-    let raw = unsafe { read_c_str(ptr, "overrides_json")? };
+    let raw = unsafe { read_c_str_bounded(ptr, "overrides_json", MAX_OVERRIDES_JSON_BYTES)? };
     if raw.trim().is_empty() {
         return Ok(RuleOverrides::default());
     }
@@ -188,6 +226,39 @@ pub extern "C" fn limi_ir_engine_new() -> *mut LimiIrEngineHandle {
     }
 }
 
+/// Creates a new thread-safe `LimiIrEngine` directly backed by a JSON-encoded `IrBundle`.
+/// Returns `NULL` on error (inspect `limi_ir_last_error()`).
+///
+/// # Safety
+/// `bundle_json` must be a valid NUL-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn limi_ir_engine_new_from_bundle(
+    bundle_json: *const c_char,
+) -> *mut LimiIrEngineHandle {
+    clear_last_error();
+    let res = catch_unwind(AssertUnwindSafe(
+        || -> Result<*mut LimiIrEngineHandle, c_int> {
+            let raw = read_c_str_bounded(bundle_json, "bundle_json", MAX_BUNDLE_JSON_BYTES)?;
+            let bundle = serde_json::from_str::<IrBundle>(raw).map_err(|e| {
+                set_last_error(format!("invalid bundle_json: {e}"));
+                LIMI_IR_ERR_INVALID_JSON
+            })?;
+            Ok(Box::into_raw(Box::new(LimiIrEngineHandle {
+                engine: LimiIrEngine::from_bundle(bundle),
+            })))
+        },
+    ));
+
+    match res {
+        Ok(Ok(handle)) => handle,
+        Ok(Err(_)) => ptr::null_mut(),
+        Err(_) => {
+            set_last_error("panic while initializing LimiIrEngine from bundle");
+            ptr::null_mut()
+        }
+    }
+}
+
 /// Destroys a `LimiIrEngineHandle`. Safe to pass `NULL`.
 ///
 /// # Safety
@@ -218,17 +289,12 @@ pub unsafe extern "C" fn limi_ir_engine_update_sources(
             set_last_error("handle is null");
             return Err(LIMI_IR_ERR_NULL_PTR);
         }
-        let raw = read_c_str(inputs_json, "inputs_json")?;
-        if raw.len() > MAX_INPUTS_JSON_BYTES {
-            set_last_error(format!(
-                "inputs_json exceeds {MAX_INPUTS_JSON_BYTES} byte limit"
-            ));
-            return Err(LIMI_IR_ERR_PAYLOAD_TOO_LARGE);
-        }
+        let raw = read_c_str_bounded(inputs_json, "inputs_json", MAX_INPUTS_JSON_BYTES)?;
         let inputs: IrSourceInputs = serde_json::from_str(raw).map_err(|e| {
             set_last_error(format!("invalid inputs_json: {e}"));
             LIMI_IR_ERR_INVALID_JSON
         })?;
+        validate_source_inputs_bounds(&inputs)?;
         if !(*handle).engine.update_sources(inputs) {
             set_last_error("rejected stale source snapshot revision");
             return Err(LIMI_IR_ERR_STALE_REVISION);
@@ -298,7 +364,7 @@ pub unsafe extern "C" fn limi_ir_engine_clean_url_with_network(
             set_last_error("handle is null");
             return Err(LIMI_IR_ERR_NULL_PTR);
         }
-        let url_str = read_c_str(url, "url")?;
+        let url_str = read_c_str_bounded(url, "url", MAX_URL_BYTES)?;
         let overrides = parse_overrides_optional(overrides_json)?;
         let policy = parse_conflict_policy(conflict_policy);
 
@@ -356,7 +422,7 @@ pub unsafe extern "C" fn limi_ir_engine_list_groups(
             set_last_error("handle is null");
             return Err(LIMI_IR_ERR_NULL_PTR);
         }
-        let sid = read_c_str(source_id, "source_id")?;
+        let sid = read_c_str_bounded(source_id, "source_id", MAX_SOURCE_ID_BYTES)?;
         let groups = (*handle).engine.groups_for_source(sid);
         serde_json::to_string(&groups).map_err(|e| {
             set_last_error(format!("failed to serialize groups: {e}"));
@@ -401,6 +467,76 @@ pub unsafe extern "C" fn limi_ir_engine_export_bundle(
         Ok(Err(_)) => ptr::null_mut(),
         Err(_) => {
             set_last_error("panic during limi_ir_engine_export_bundle");
+            ptr::null_mut()
+        }
+    }
+}
+
+/// Compiles a single upstream source payload into a JSON-encoded `IrModule`.
+/// `raw_payload` may be `NULL` (treated as empty string).
+/// Caller must free the returned string with `limi_ir_string_free`. Returns `NULL` on error.
+///
+/// # Safety
+/// `source_id` must be NUL-terminated UTF-8; `raw_payload` may be `NULL` or NUL-terminated UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn limi_ir_compile_source(
+    source_id: *const c_char,
+    raw_payload: *const c_char,
+) -> *mut c_char {
+    clear_last_error();
+    let res = catch_unwind(AssertUnwindSafe(|| -> Result<String, c_int> {
+        let sid = read_c_str_bounded(source_id, "source_id", MAX_SOURCE_ID_BYTES)?;
+        let raw = if raw_payload.is_null() {
+            ""
+        } else {
+            read_c_str_bounded(raw_payload, "raw_payload", MAX_SINGLE_SOURCE_BYTES)?
+        };
+        let Some(module) = compile_single_source(sid, raw) else {
+            set_last_error(format!("unknown IrSource id: {sid}"));
+            return Err(LIMI_IR_ERR_INVALID_JSON);
+        };
+        serde_json::to_string(&module).map_err(|e| {
+            set_last_error(format!("failed to serialize IrModule: {e}"));
+            LIMI_IR_ERR_INTERNAL
+        })
+    }));
+
+    match res {
+        Ok(Ok(json)) => to_owned_c_string(json),
+        Ok(Err(_)) => ptr::null_mut(),
+        Err(_) => {
+            set_last_error("panic during limi_ir_compile_source");
+            ptr::null_mut()
+        }
+    }
+}
+
+/// Links a JSON array of `IrModule` objects into a deduplicated JSON-encoded `IrBundle`.
+/// Caller must free the returned string with `limi_ir_string_free`. Returns `NULL` on error.
+///
+/// # Safety
+/// `modules_json` must be NUL-terminated UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn limi_ir_link_modules(modules_json: *const c_char) -> *mut c_char {
+    clear_last_error();
+    let res = catch_unwind(AssertUnwindSafe(|| -> Result<String, c_int> {
+        let raw = read_c_str_bounded(modules_json, "modules_json", MAX_BUNDLE_JSON_BYTES)?;
+        let modules = serde_json::from_str::<Vec<IrModule>>(raw).map_err(|e| {
+            set_last_error(format!("invalid modules_json: {e}"));
+            LIMI_IR_ERR_INVALID_JSON
+        })?;
+        let bundle = LimiIrLinker::link(modules);
+        serde_json::to_string(&bundle).map_err(|e| {
+            set_last_error(format!("failed to serialize IrBundle: {e}"));
+            LIMI_IR_ERR_INTERNAL
+        })
+    }));
+
+    match res {
+        Ok(Ok(json)) => to_owned_c_string(json),
+        Ok(Err(_)) => ptr::null_mut(),
+        Err(_) => {
+            set_last_error("panic during limi_ir_link_modules");
             ptr::null_mut()
         }
     }

@@ -141,7 +141,9 @@ pub fn clean_url_sync_str(
     collect_trace: bool,
 ) -> Result<String, String> {
     let Some(engine) = lookup_engine(handle) else {
-        return Err(format!("invalid or destroyed LimiIrEngine handle: {handle}"));
+        return Err(format!(
+            "invalid or destroyed LimiIrEngine handle: {handle}"
+        ));
     };
     if url.len() > MAX_URL_BYTES {
         return Err(format!(
@@ -168,7 +170,9 @@ pub fn clean_url_with_resolver(
 
 pub fn list_groups_str(handle: i64, source_id: &str) -> Result<String, String> {
     let Some(engine) = lookup_engine(handle) else {
-        return Err(format!("invalid or destroyed LimiIrEngine handle: {handle}"));
+        return Err(format!(
+            "invalid or destroyed LimiIrEngine handle: {handle}"
+        ));
     };
     if source_id.len() > MAX_SOURCE_ID_BYTES {
         return Err(format!(
@@ -181,7 +185,9 @@ pub fn list_groups_str(handle: i64, source_id: &str) -> Result<String, String> {
 
 pub fn export_bundle_str(handle: i64) -> Result<String, String> {
     let Some(engine) = lookup_engine(handle) else {
-        return Err(format!("invalid or destroyed LimiIrEngine handle: {handle}"));
+        return Err(format!(
+            "invalid or destroyed LimiIrEngine handle: {handle}"
+        ));
     };
     let bundle = engine.export_bundle();
     serde_json::to_string(&bundle).map_err(|e| format!("failed to serialize bundle: {e}"))
@@ -247,7 +253,9 @@ mod tests {
     #[test]
     fn rejects_malformed_overrides_and_oversized_inputs() {
         let id = create_engine();
-        assert!(clean_url_sync_str(id, "https://example.com", 1, Some("{broken"), 0, false).is_err());
+        assert!(
+            clean_url_sync_str(id, "https://example.com", 1, Some("{broken"), 0, false).is_err()
+        );
         let oversized = IrSourceInputs {
             clear_urls_raw: "x".repeat(MAX_SINGLE_SOURCE_BYTES + 1),
             ..Default::default()
@@ -278,8 +286,15 @@ mod tests {
         assert!(groups_json.contains("\"groupKey\":\"example\""));
 
         // Enabled by default
-        let r1 = clean_url_sync_str(id, "https://example.com/?track_id=1&keep=2", 1 << 6, None, 0, false)
-            .expect("clean ok");
+        let r1 = clean_url_sync_str(
+            id,
+            "https://example.com/?track_id=1&keep=2",
+            1 << 6,
+            None,
+            0,
+            false,
+        )
+        .expect("clean ok");
         let p1: IrCleanResult = serde_json::from_str(&r1).unwrap();
         assert_eq!(p1.cleaned_url, "https://example.com/?keep=2");
 

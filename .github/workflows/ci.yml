@@ -1,4 +1,4 @@
-name: Rust CI
+name: CI
 
 on:
   push:
@@ -13,8 +13,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  test:
-    name: Format, Clippy, Test, JNI Smoke & Release Build
+  rust-and-kmp-linux:
+    name: Rust, Tear & KMP SDK (Linux JVM + Android)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -25,14 +25,17 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -40,7 +43,7 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Run tests
+      - name: Run Rust workspace tests
         run: cargo test --workspace
 
       - name: Validate C99 header
@@ -48,13 +51,6 @@ jobs:
 
       - name: Build release artifacts
         run: cargo build --release -p limi-ir-ffi -p limi-ir-jni -p limi-ir-cli -p limi-ir-tear
-
-      - name: Verify Java JNI bindings & host smoke test
-        run: |
-          bash scripts/package_maven.sh \
-            --version 0.0.0-ci \
-            --linux-x86-64 target/release/liblimi_ir_jni.so \
-            --smoke-test
 
       - name: Run Anomaly Tear Rust stateful model tests
         run: |
@@ -64,8 +60,113 @@ jobs:
           "${HOME}/.local/bin/tear" --version
           "${HOME}/.local/bin/tear" test --host target/release/limi-ir-tear --seeds 1..10
 
+      - name: Ensure Android SDK platform 36
+        run: |
+          SDKMANAGER="$(find "${ANDROID_HOME}/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+          if [[ -n "${SDKMANAGER}" ]]; then
+            yes | "${SDKMANAGER}" --licenses >/dev/null || true
+            yes | "${SDKMANAGER}" "platforms;android-36" "build-tools;36.0.0" >/dev/null
+          fi
+
+      - name: Verify KMP SDK (JVM + Android Host tests)
+        run: |
+          mkdir -p bindings/kmp/prebuilt/host/linux-x86_64
+          cp target/release/liblimi_ir_jni.so bindings/kmp/prebuilt/host/linux-x86_64/liblimi_ir_jni.so
+          cd bindings/kmp
+          ./gradlew check -Plimi.ir.version=0.0.0-ci -Plimi.ir.enableIos=false
+
+  kmp-apple:
+    name: KMP SDK (macOS JVM + iOS Targets & Simulator Test)
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust Apple targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Apple native libraries
+        run: |
+          cargo build --release --target aarch64-apple-darwin -p limi-ir-jni
+          cargo build --release --target aarch64-apple-ios -p limi-ir-ffi
+          cargo build --release --target aarch64-apple-ios-sim -p limi-ir-ffi
+          cargo build --release --target x86_64-apple-ios -p limi-ir-ffi
+          mkdir -p bindings/kmp/prebuilt/host/darwin-aarch64 \
+            bindings/kmp/prebuilt/ios/aarch64-apple-ios \
+            bindings/kmp/prebuilt/ios/aarch64-apple-ios-sim \
+            bindings/kmp/prebuilt/ios/x86_64-apple-ios
+          cp target/aarch64-apple-darwin/release/liblimi_ir_jni.dylib bindings/kmp/prebuilt/host/darwin-aarch64/
+          cp target/aarch64-apple-ios/release/liblimi_ir_ffi.a bindings/kmp/prebuilt/ios/aarch64-apple-ios/
+          cp target/aarch64-apple-ios-sim/release/liblimi_ir_ffi.a bindings/kmp/prebuilt/ios/aarch64-apple-ios-sim/
+          cp target/x86_64-apple-ios/release/liblimi_ir_ffi.a bindings/kmp/prebuilt/ios/x86_64-apple-ios/
+
+      - name: Ensure Android SDK platform 36
+        run: |
+          SDKMANAGER="$(find "${ANDROID_HOME}/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+          if [[ -n "${SDKMANAGER}" ]]; then
+            yes | "${SDKMANAGER}" --licenses >/dev/null || true
+            yes | "${SDKMANAGER}" "platforms;android-36" "build-tools;36.0.0" >/dev/null
+          fi
+
+      - name: Compile all iOS targets and run JVM + iOS Simulator tests
+        run: |
+          cd bindings/kmp
+          ./gradlew \
+            :limi-ir:compileKotlinIosArm64 \
+            :limi-ir:compileKotlinIosX64 \
+            :limi-ir:iosSimulatorArm64Test \
+            :limi-ir:jvmTest \
+            :limi-ir:testAndroidHostTest \
+            -Plimi.ir.version=0.0.0-ci \
+            -Plimi.ir.enableIos=true
+
+  kmp-windows:
+    name: KMP SDK (Windows x86_64 JVM Test)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Windows JNI library and run JVM tests
+        shell: bash
+        run: |
+          cargo build --release -p limi-ir-jni
+          mkdir -p bindings/kmp/prebuilt/host/windows-x86_64
+          cp target/release/limi_ir_jni.dll bindings/kmp/prebuilt/host/windows-x86_64/limi_ir_jni.dll
+          cd bindings/kmp
+          ./gradlew :limi-ir:jvmTest -Plimi.ir.version=0.0.0-ci -Plimi.ir.enableIos=false
+
   android-targets:
-    name: Android Target Cross-Check
+    name: Android Rust Target Cross-Check
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository

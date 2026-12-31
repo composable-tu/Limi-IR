@@ -37,12 +37,15 @@ pub const NAPI_TSFN_BLOCKING: napi_threadsafe_function_call_mode = 1;
 pub const NAPI_AUTO_LENGTH: usize = usize::MAX;
 pub const NAPI_MODULE_VERSION: c_int = 1;
 
-pub type napi_callback = Option<unsafe extern "C" fn(env: napi_env, info: napi_callback_info) -> napi_value>;
+pub type napi_callback =
+    Option<unsafe extern "C" fn(env: napi_env, info: napi_callback_info) -> napi_value>;
 pub type napi_addon_register_func =
     Option<unsafe extern "C" fn(env: napi_env, exports: napi_value) -> napi_value>;
-pub type napi_finalize =
-    Option<unsafe extern "C" fn(env: napi_env, finalize_data: *mut c_void, finalize_hint: *mut c_void)>;
-pub type napi_async_execute_callback = Option<unsafe extern "C" fn(env: napi_env, data: *mut c_void)>;
+pub type napi_finalize = Option<
+    unsafe extern "C" fn(env: napi_env, finalize_data: *mut c_void, finalize_hint: *mut c_void),
+>;
+pub type napi_async_execute_callback =
+    Option<unsafe extern "C" fn(env: napi_env, data: *mut c_void)>;
 pub type napi_async_complete_callback =
     Option<unsafe extern "C" fn(env: napi_env, status: napi_status, data: *mut c_void)>;
 pub type napi_threadsafe_function_call_js = Option<
@@ -118,44 +121,26 @@ extern "C" {
         result: *mut usize,
     ) -> napi_status;
 
-    pub fn napi_create_int32(
-        env: napi_env,
-        value: i32,
-        result: *mut napi_value,
-    ) -> napi_status;
-    pub fn napi_create_int64(
-        env: napi_env,
-        value: i64,
-        result: *mut napi_value,
-    ) -> napi_status;
+    pub fn napi_create_int32(env: napi_env, value: i32, result: *mut napi_value) -> napi_status;
+    pub fn napi_create_int64(env: napi_env, value: i64, result: *mut napi_value) -> napi_status;
     pub fn napi_create_string_utf8(
         env: napi_env,
         str_: *const c_char,
         length: usize,
         result: *mut napi_value,
     ) -> napi_status;
-    pub fn napi_get_boolean(
-        env: napi_env,
-        value: bool,
-        result: *mut napi_value,
-    ) -> napi_status;
+    pub fn napi_get_boolean(env: napi_env, value: bool, result: *mut napi_value) -> napi_status;
     pub fn napi_get_undefined(env: napi_env, result: *mut napi_value) -> napi_status;
 
-    pub fn napi_throw_error(
-        env: napi_env,
-        code: *const c_char,
-        msg: *const c_char,
-    ) -> napi_status;
+    pub fn napi_throw_error(env: napi_env, code: *const c_char, msg: *const c_char) -> napi_status;
     pub fn napi_throw_type_error(
         env: napi_env,
         code: *const c_char,
         msg: *const c_char,
     ) -> napi_status;
     pub fn napi_is_exception_pending(env: napi_env, result: *mut bool) -> napi_status;
-    pub fn napi_get_and_clear_last_exception(
-        env: napi_env,
-        result: *mut napi_value,
-    ) -> napi_status;
+    pub fn napi_get_and_clear_last_exception(env: napi_env, result: *mut napi_value)
+        -> napi_status;
     pub fn napi_coerce_to_string(
         env: napi_env,
         value: napi_value,

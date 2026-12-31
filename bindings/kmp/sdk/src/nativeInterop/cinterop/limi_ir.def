@@ -1,0 +1,3 @@
+headers = limi_ir.h
+package = personal.limi.ir.cinterop
+staticLibraries = liblimi_ir_ffi.a

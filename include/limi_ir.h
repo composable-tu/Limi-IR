@@ -59,6 +59,12 @@ void limi_ir_string_free(char *ptr);
 /** Creates a thread-safe LimiIrEngine preloaded with built-in UTM rules. */
 LimiIrEngineHandle *limi_ir_engine_new(void);
 
+/**
+ * Creates a thread-safe LimiIrEngine directly backed by a JSON-encoded IrBundle.
+ * Returns NULL on error (inspect limi_ir_last_error()).
+ */
+LimiIrEngineHandle *limi_ir_engine_new_from_bundle(const char *bundle_json);
+
 /** Destroys a LimiIrEngineHandle. Safe to pass NULL. */
 void limi_ir_engine_free(LimiIrEngineHandle *handle);
 
@@ -116,6 +122,19 @@ char *limi_ir_engine_list_groups(
  * Free with limi_ir_string_free().
  */
 char *limi_ir_engine_export_bundle(const LimiIrEngineHandle *handle);
+
+/**
+ * Compiles a single upstream source payload into a JSON-encoded IrModule.
+ * `raw_payload` may be NULL (treated as empty string).
+ * Free with limi_ir_string_free(). Returns NULL on error.
+ */
+char *limi_ir_compile_source(const char *source_id, const char *raw_payload);
+
+/**
+ * Links a JSON array of IrModule objects into a deduplicated JSON-encoded IrBundle.
+ * Free with limi_ir_string_free(). Returns NULL on error.
+ */
+char *limi_ir_link_modules(const char *modules_json);
 
 #ifdef __cplusplus
 }

@@ -1,4 +1,4 @@
-name: Publish Maven Packages & Release
+name: Publish KMP Packages & Release
 
 on:
   push:
@@ -62,17 +62,27 @@ jobs:
           echo "Resolved publish target: tag=${TAG}, version=${VERSION}"
 
   build-android-and-linux:
-    name: Build Android ABIs & Linux Host JNI
+    name: Build Android ABIs & Linux Host JNI (x86_64 + aarch64)
     needs: [gate]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Install Rust Android targets
+      - name: Install Rust Android & Linux targets
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          targets: >-
+            aarch64-linux-android,
+            armv7-linux-androideabi,
+            x86_64-linux-android,
+            x86_64-unknown-linux-gnu,
+            aarch64-unknown-linux-gnu
+
+      - name: Install Linux ARM64 cross-linker
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-aarch64-linux-gnu
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -94,14 +104,18 @@ jobs:
             -t arm64-v8a \
             -t armeabi-v7a \
             -t x86_64 \
-            -o build-artifacts/android-jni \
+            -o build-artifacts/android \
             build --release --package limi-ir-jni
 
-      - name: Build Linux x86_64 host JNI library
+      - name: Build Linux x86_64 & aarch64 host JNI libraries
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
         run: |
-          cargo build --release -p limi-ir-jni
-          mkdir -p build-artifacts/host-linux
-          cp target/release/liblimi_ir_jni.so build-artifacts/host-linux/liblimi_ir_jni.so
+          cargo build --release --target x86_64-unknown-linux-gnu -p limi-ir-jni
+          cargo build --release --target aarch64-unknown-linux-gnu -p limi-ir-jni
+          mkdir -p build-artifacts/host/linux-x86_64 build-artifacts/host/linux-aarch64
+          cp target/x86_64-unknown-linux-gnu/release/liblimi_ir_jni.so build-artifacts/host/linux-x86_64/liblimi_ir_jni.so
+          cp target/aarch64-unknown-linux-gnu/release/liblimi_ir_jni.so build-artifacts/host/linux-aarch64/liblimi_ir_jni.so
 
       - name: Upload Android & Linux binaries
         uses: actions/upload-artifact@v7
@@ -110,135 +124,187 @@ jobs:
           path: build-artifacts/
           retention-days: 1
 
-  build-macos-host:
-    name: Build macOS Host JNI (arm64 & x86_64)
+  build-windows-host:
+    name: Build Windows Host JNI (x86_64)
+    needs: [gate]
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust Windows target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build Windows x86_64 host JNI library
+        shell: bash
+        run: |
+          cargo build --release --target x86_64-pc-windows-msvc -p limi-ir-jni
+          mkdir -p build-artifacts/host/windows-x86_64
+          cp target/x86_64-pc-windows-msvc/release/limi_ir_jni.dll build-artifacts/host/windows-x86_64/limi_ir_jni.dll
+
+      - name: Upload Windows binaries
+        uses: actions/upload-artifact@v7
+        with:
+          name: binaries-windows
+          path: build-artifacts/
+          retention-days: 1
+
+  build-apple:
+    name: Build macOS Host JNI & iOS Static Libraries
     needs: [gate]
     runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Install Rust macOS targets
+      - name: Install Rust Apple targets
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: >-
+            aarch64-apple-darwin,
+            x86_64-apple-darwin,
+            aarch64-apple-ios,
+            aarch64-apple-ios-sim,
+            x86_64-apple-ios
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Build macOS host JNI libraries
+      - name: Build macOS JNI libraries and iOS FFI static libraries
         run: |
           cargo build --release --target aarch64-apple-darwin -p limi-ir-jni
           cargo build --release --target x86_64-apple-darwin -p limi-ir-jni
-          mkdir -p build-artifacts/host-macos-arm64 build-artifacts/host-macos-x86_64
-          cp target/aarch64-apple-darwin/release/liblimi_ir_jni.dylib build-artifacts/host-macos-arm64/liblimi_ir_jni.dylib
-          cp target/x86_64-apple-darwin/release/liblimi_ir_jni.dylib build-artifacts/host-macos-x86_64/liblimi_ir_jni.dylib
+          cargo build --release --target aarch64-apple-ios -p limi-ir-ffi
+          cargo build --release --target aarch64-apple-ios-sim -p limi-ir-ffi
+          cargo build --release --target x86_64-apple-ios -p limi-ir-ffi
 
-      - name: Upload macOS binaries
+          mkdir -p \
+            build-artifacts/host/darwin-aarch64 \
+            build-artifacts/host/darwin-x86_64 \
+            build-artifacts/ios/aarch64-apple-ios \
+            build-artifacts/ios/aarch64-apple-ios-sim \
+            build-artifacts/ios/x86_64-apple-ios
+
+          cp target/aarch64-apple-darwin/release/liblimi_ir_jni.dylib build-artifacts/host/darwin-aarch64/
+          cp target/x86_64-apple-darwin/release/liblimi_ir_jni.dylib build-artifacts/host/darwin-x86_64/
+          cp target/aarch64-apple-ios/release/liblimi_ir_ffi.a build-artifacts/ios/aarch64-apple-ios/
+          cp target/aarch64-apple-ios-sim/release/liblimi_ir_ffi.a build-artifacts/ios/aarch64-apple-ios-sim/
+          cp target/x86_64-apple-ios/release/liblimi_ir_ffi.a build-artifacts/ios/x86_64-apple-ios/
+
+      - name: Upload Apple binaries
         uses: actions/upload-artifact@v7
         with:
-          name: binaries-macos
+          name: binaries-apple
           path: build-artifacts/
           retention-days: 1
 
   publish:
-    name: Package, Verify & Publish to GitHub Packages
-    needs: [gate, build-android-and-linux, build-macos-host]
-    runs-on: ubuntu-latest
+    name: Verify & Publish KMP SDK (Android + JVM + iOS)
+    needs: [gate, build-android-and-linux, build-windows-host, build-apple]
+    runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
 
-      - name: Download built native binaries
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure Android SDK platform 36
+        run: |
+          SDKMANAGER="$(find "${ANDROID_HOME}/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+          if [[ -n "${SDKMANAGER}" ]]; then
+            yes | "${SDKMANAGER}" --licenses >/dev/null || true
+            yes | "${SDKMANAGER}" "platforms;android-36" "build-tools;36.0.0" >/dev/null
+          fi
+
+      - name: Download all built native binaries
         uses: actions/download-artifact@v7
         with:
           path: downloaded-binaries
 
-      - name: Package Maven AAR/JAR & run JVM JNI smoke test
+      - name: Stage prebuilt native binaries for KMP Gradle build
+        run: |
+          mkdir -p bindings/kmp/prebuilt
+          rsync -a downloaded-binaries/binaries-android-linux/ bindings/kmp/prebuilt/
+          rsync -a downloaded-binaries/binaries-windows/ bindings/kmp/prebuilt/
+          rsync -a downloaded-binaries/binaries-apple/ bindings/kmp/prebuilt/
+          find bindings/kmp/prebuilt -type f | sort
+
+      - name: Run full KMP verification (JVM + Android Host + iOS Simulator)
         env:
           VER: ${{ needs.gate.outputs.version }}
         run: |
-          bash scripts/package_maven.sh \
-            --version "${VER}" \
-            --out-dir dist/maven \
-            --android-arm64 downloaded-binaries/binaries-android-linux/android-jni/arm64-v8a/liblimi_ir_jni.so \
-            --android-armv7 downloaded-binaries/binaries-android-linux/android-jni/armeabi-v7a/liblimi_ir_jni.so \
-            --android-x86-64 downloaded-binaries/binaries-android-linux/android-jni/x86_64/liblimi_ir_jni.so \
-            --linux-x86-64 downloaded-binaries/binaries-android-linux/host-linux/liblimi_ir_jni.so \
-            --darwin-aarch64 downloaded-binaries/binaries-macos/host-macos-arm64/liblimi_ir_jni.dylib \
-            --darwin-x86-64 downloaded-binaries/binaries-macos/host-macos-x86_64/liblimi_ir_jni.dylib \
-            --smoke-test
+          cd bindings/kmp
+          ./gradlew check \
+            -Plimi.ir.version="${VER}" \
+            -Plimi.ir.enableIos=true \
+            -Plimi.ir.prebuiltDir=prebuilt
 
-      - name: Configure Maven credentials for GitHub Packages
-        run: |
-          mkdir -p "${HOME}/.m2"
-          cat > "${HOME}/.m2/settings.xml" <<'EOF'
-          <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
-            <servers>
-              <server>
-                <id>github</id>
-                <username>${env.GITHUB_ACTOR}</username>
-                <password>${env.GITHUB_TOKEN}</password>
-              </server>
-            </servers>
-          </settings>
-          EOF
-
-      - name: Publish limi-ir-android (.aar) to GitHub Packages
+      - name: Publish KMP SDK to GitHub Packages & local release staging
         env:
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
           VER: ${{ needs.gate.outputs.version }}
         run: |
-          mvn --batch-mode deploy:deploy-file \
-            -DrepositoryId=github \
-            -Durl="https://maven.pkg.github.com/${{ github.repository }}" \
-            -Dfile="dist/maven/limi-ir-android-${VER}.aar" \
-            -DpomFile="dist/maven/limi-ir-android-${VER}.pom" \
-            -Dpackaging=aar
+          rm -rf dist/maven-repo
+          cd bindings/kmp
+          ./gradlew \
+            publishAllPublicationsToGitHubPackagesRepository \
+            publishAllPublicationsToLocalStagingRepository \
+            -Plimi.ir.version="${VER}" \
+            -Plimi.ir.enableIos=true \
+            -Plimi.ir.prebuiltDir=prebuilt \
+            -Plimi.ir.stagingRepo=../../dist/maven-repo
 
-      - name: Publish limi-ir-host (.jar) to GitHub Packages
-        env:
-          GITHUB_ACTOR: ${{ github.actor }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VER: ${{ needs.gate.outputs.version }}
-        run: |
-          mvn --batch-mode deploy:deploy-file \
-            -DrepositoryId=github \
-            -Durl="https://maven.pkg.github.com/${{ github.repository }}" \
-            -Dfile="dist/maven/limi-ir-host-${VER}.jar" \
-            -DpomFile="dist/maven/limi-ir-host-${VER}.pom" \
-            -Dpackaging=jar
-
-      - name: Create hash tag & GitHub Release with C99 SDK
+      - name: Package GitHub Release bundles (KMP Maven zip + C99 SDK) & publish Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.gate.outputs.tag }}
           VER: ${{ needs.gate.outputs.version }}
         run: |
+          mkdir -p dist
+
+          # 1. Complete KMP Maven repository archive (for zero-token offline/local Maven fallback)
+          (cd dist/maven-repo && zip -rq "../limi-ir-kmp-maven-${VER}.zip" personal)
+
+          # 2. Direct Android AAR & Host native JAR copies for convenience
+          cp "dist/maven-repo/personal/limi/limi-ir-android/${VER}/limi-ir-android-${VER}.aar" \
+             "dist/limi-ir-android-${VER}.aar"
+          cp "dist/maven-repo/personal/limi/limi-ir-host/${VER}/limi-ir-host-${VER}.jar" \
+             "dist/limi-ir-host-${VER}.jar"
+
+          # 3. C99 SDK header bundle
           mkdir -p "dist/limi-ir-c99-sdk-${VER}"
           for f in include/limi_ir.h README.md LICENSE; do
             [[ -f "${f}" ]] && cp "${f}" "dist/limi-ir-c99-sdk-${VER}/"
           done
           tar -czf "dist/limi-ir-c99-sdk-${VER}.tar.gz" -C dist "limi-ir-c99-sdk-${VER}"
 
+          ASSETS=(
+            "dist/limi-ir-kmp-maven-${VER}.zip"
+            "dist/limi-ir-android-${VER}.aar"
+            "dist/limi-ir-host-${VER}.jar"
+            "dist/limi-ir-c99-sdk-${VER}.tar.gz"
+          )
+
           if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" --clobber \
-              "dist/maven/limi-ir-android-${VER}.aar" \
-              "dist/maven/limi-ir-host-${VER}.jar" \
-              "dist/limi-ir-c99-sdk-${VER}.tar.gz"
+            gh release upload "${TAG}" --clobber "${ASSETS[@]}"
           else
             gh release create "${TAG}" \
               --target "${GITHUB_SHA}" \
               --title "Limi-IR ${VER} (${TAG})" \
               --generate-notes \
-              "dist/maven/limi-ir-android-${VER}.aar" \
-              "dist/maven/limi-ir-host-${VER}.jar" \
-              "dist/limi-ir-c99-sdk-${VER}.tar.gz"
+              "${ASSETS[@]}"
           fi
