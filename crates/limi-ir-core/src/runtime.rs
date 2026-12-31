@@ -2135,37 +2135,24 @@ fn is_public_domain(domain: &str) -> bool {
 
 fn is_public_ipv4(ip: Ipv4Addr) -> bool {
     let [a, b, c, _] = ip.octets();
-    if ip.is_private()
+    let is_reserved_non_public = ip.is_private()
         || ip.is_loopback()
         || ip.is_link_local()
         || ip.is_broadcast()
         || ip.is_documentation()
         || ip.is_unspecified()
         || ip.is_multicast()
-    {
-        return false;
-    }
-    // 0.0.0.0/8 ("this network")
-    if a == 0 {
-        return false;
-    }
-    // 100.64.0.0/10 (RFC 6598 Shared Address Space / CGNAT)
-    if a == 100 && (b & 0b1100_0000) == 64 {
-        return false;
-    }
-    // 192.0.0.0/24 (IETF Protocol Assignments)
-    if a == 192 && b == 0 && c == 0 {
-        return false;
-    }
-    // 198.18.0.0/15 (Benchmarking)
-    if a == 198 && (b & 0xfe) == 18 {
-        return false;
-    }
-    // 240.0.0.0/4 (Reserved for future use)
-    if a >= 240 {
-        return false;
-    }
-    true
+        // 0.0.0.0/8 ("this network")
+        || a == 0
+        // 100.64.0.0/10 (RFC 6598 Shared Address Space / CGNAT)
+        || (a == 100 && (b & 0b1100_0000) == 64)
+        // 192.0.0.0/24 (IETF Protocol Assignments)
+        || (a == 192 && b == 0 && c == 0)
+        // 198.18.0.0/15 (Benchmarking)
+        || (a == 198 && (b & 0xfe) == 18)
+        // 240.0.0.0/4 (Reserved for future use)
+        || a >= 240;
+    !is_reserved_non_public
 }
 
 fn is_public_ipv6(ip: Ipv6Addr) -> bool {
@@ -2176,27 +2163,18 @@ fn is_public_ipv6(ip: Ipv6Addr) -> bool {
         return is_public_ipv4(v4);
     }
     let segs = ip.segments();
-    // Deprecated IPv4-compatible ::a.b.c.d
-    if segs[0..6] == [0; 6] {
-        return false;
-    }
-    // Unique local fc00::/7
-    if (segs[0] & 0xfe00) == 0xfc00 {
-        return false;
-    }
-    // Link-local fe80::/10
-    if (segs[0] & 0xffc0) == 0xfe80 {
-        return false;
-    }
-    // Deprecated site-local fec0::/10
-    if (segs[0] & 0xffc0) == 0xfec0 {
-        return false;
-    }
-    // Documentation 2001:db8::/32
-    if segs[0] == 0x2001 && segs[1] == 0x0db8 {
-        return false;
-    }
-    true
+    let is_reserved_non_public =
+        // Deprecated IPv4-compatible ::a.b.c.d
+        segs[0..6] == [0; 6]
+        // Unique local fc00::/7
+        || (segs[0] & 0xfe00) == 0xfc00
+        // Link-local fe80::/10
+        || (segs[0] & 0xffc0) == 0xfe80
+        // Deprecated site-local fec0::/10
+        || (segs[0] & 0xffc0) == 0xfec0
+        // Documentation 2001:db8::/32
+        || (segs[0] == 0x2001 && segs[1] == 0x0db8);
+    !is_reserved_non_public
 }
 
 #[cfg(test)]
